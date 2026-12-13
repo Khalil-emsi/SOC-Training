@@ -1,0 +1,226 @@
+# SSH brute force -> successful login -> persistence -> lateral movement -> exfiltration.
+#
+# Attack chain (hidden from the analyst):
+#   1. bruteforce        Password spraying against SSH on the public web server.
+#   2. initial_access    One login succeeds as the CI/CD 'deploy' account. No alert fires:
+#                        the analyst has to find the success among the failures.
+#   3. persistence       Attacker plants an SSH key and a cron job.
+#   4. lateral_movement  Attacker reuses the deploy key to reach the customer portal API.
+#   5. exfiltration      Customer data leaves through srv-app-01. Terminal: breach.
+
+id: ssh-bruteforce-01
+name: "SSH brute force leading to compromise"
+category: true_positive
+mitre: [T1110.001, T1078, T1098.004, T1053.003, T1021.004, T1048]
+severity: P2
+start_window: "00:00-06:00"
+weight: 3
+
+assets:
+  target_host: srv-web-02
+  pivot_host: srv-app-01
+  attacker_ips: ["185.220.101.14", "45.155.205.99"]   # rotates if blocked
+  compromised_user: deploy
+
+initial_state: bruteforce
+
+states:
+  bruteforce:
+    description: "Attacker brute-forces SSH on srv-web-02, cycling through common usernames"
+    emits:
+      - template: ssh_auth_failed
+        rate: 400/min
+        vars: { src_ip: "{attacker_ip}", host: "{target_host}" }
+    alert:
+      rule: "Multiple failed SSH logins from single source"
+      severity: P3
+      source: "{attacker_ip}"
+      target: "{target_host}"
+    escalate_after: 12m
+    next: initial_access
+    actions:
+      block_ip:
+        effect: attacker_rotates_ip
+        score: +1
+        feedback: "Good, but the attacker has more infrastructure. Keep watching for a new source."
+      isolate_host:
+        target: "{target_host}"
+        effect: contained
+        business_impact: 20          # srv-web-02 serves the public website
+        score: +2
+        feedback: "Contained, but taking the website down was heavier than needed at this stage."
+      disable_account:
+        effect: contained
+        business_impact: 5           # breaks the deploy pipeline until re-enabled
+        score: +2
+        feedback: "The targeted account can no longer log in. Deploys are blocked until it is re-enabled."
+      close_false_positive:
+        score: -3
+        feedback: "This was a real brute force, and it succeeded a few minutes later."
+
+  initial_access:
+    description: "A login succeeds with the 'deploy' account from the attacker's IP"
+    emits:
+      - template: ssh_auth_success
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", host: "{target_host}" }
+      - template: ssh_auth_failed            # brute force tooling keeps running for a while
+        rate: 60/min
+        vars: { src_ip: "{attacker_ip}", host: "{target_host}" }
+    alert: null                              # analyst must find the success in the noise
+    damage: 20
+    escalate_after: 8m
+    next: persistence
+    actions:
+      disable_account+kill_sessions:
+        effect: contained
+        score: +5
+        feedback: "Ideal: account disabled and the live session killed before the attacker settled in."
+      isolate_host:
+        target: "{target_host}"
+        effect: contained
+        business_impact: 20
+        score: +3
+        feedback: "Contained, at the cost of the public website. Killing the session was enough."
+      block_ip:
+        effect: no_effect
+        feedback: "The attacker is already authenticated. Blocking the IP doesn't end the session."
+      reset_password:
+        effect: no_effect
+        feedback: "A password reset does not terminate the attacker's live SSH session."
+      reimage_host:
+        effect: evidence_lost
+        score: -2
+        feedback: "The host was wiped before anyone checked what the attacker did. Evidence lost."
+      close_false_positive:
+        score: -5
+        feedback: "The attacker is logged in as 'deploy'. Closing as FP let the attack continue."
+
+  persistence:
+    description: "Attacker adds an SSH key to deploy's authorized_keys and a reverse-shell cron job"
+    emits:
+      - template: file_created
+        vars: { path: "/home/deploy/.ssh/authorized_keys", host: "{target_host}", user: "{compromised_user}" }
+      - template: cron_modified
+        vars: { host: "{target_host}", user: "{compromised_user}" }
+    sets: { hidden_persistence: true }
+    damage: 40
+    escalate_after: 15m
+    next: lateral_movement
+    actions:
+      collect_forensics:
+        effect: reveals
+        reveals: [authorized_keys, cron_job]
+        sets: { persistence_found: true }
+        score: +3
+        feedback: "Forensics captured the planted SSH key and cron job."
+      disable_account+kill_sessions:
+        - when: { persistence_found: true }
+          effect: contained
+          sets: { credentials_revoked: true }
+          score: +4
+          feedback: "Session killed and account disabled, with the persistence already scoped."
+        - effect: partially_contained
+          sets: { credentials_revoked: true }
+          score: +2
+          feedback: "Attacker kicked out, but the planted SSH key and cron job are still on the host."
+      reimage_host:
+        - when: { persistence_found: true }
+          effect: contained
+          sets: { hidden_persistence: false }
+          business_impact: 10
+          score: +3
+          feedback: "Rebuilt after evidence was collected: persistence removed cleanly."
+        - effect: evidence_lost
+          sets: { hidden_persistence: false }
+          score: -2
+          feedback: "Host rebuilt before forensics. Evidence is gone and deploy's credentials were never revoked."
+          delayed:
+            after: 2h
+            trigger_scenario_state: initial_access
+            unless: { credentials_revoked: true }
+      isolate_host:
+        target: "{target_host}"
+        effect: partially_contained
+        business_impact: 20
+        score: +1
+        feedback: "Isolation stops the attacker for now, but persistence remains for when the host returns."
+      close_false_positive:
+        score: -5
+
+  lateral_movement:
+    description: "Attacker uses deploy's SSH key to log in to srv-app-01 from srv-web-02"
+    emits:
+      - template: ssh_auth_success
+        vars: { user: "{compromised_user}", src_ip: "10.10.1.12", host: "{pivot_host}" }
+      - template: process_start
+        vars: { host: "{pivot_host}", user: "{compromised_user}", command_line: "psql -h srv-db-01 -U portal -c '\\copy customers TO /tmp/.c.csv CSV'" }
+    alert:
+      rule: "SSH from DMZ host to internal server"
+      severity: P2
+      source: "{target_host}"
+      target: "{pivot_host}"
+      user: "{compromised_user}"
+    damage: 60
+    escalate_after: 20m
+    next: exfiltration
+    actions:
+      collect_forensics:
+        target: "{target_host}"      # what the previous stage left there is still there
+        effect: reveals
+        reveals: [authorized_keys, cron_job]
+        sets: { persistence_found: true }
+        score: +2
+        feedback: "Forensics captured the planted SSH key and cron job, but the attacker has already moved on."
+      disable_account+kill_sessions:
+        effect: contained
+        sets: { credentials_revoked: true }
+        score: +3
+        feedback: "Contained on both hosts. Persistence on srv-web-02 still needs cleanup."
+      isolate_host:
+        - target: "{pivot_host}"
+          effect: partially_contained
+          business_impact: 15        # customer portal API down
+          score: +2
+          feedback: "Stopped the data theft on srv-app-01; the attacker still holds the deploy account."
+        - target: "{target_host}"
+          effect: no_effect
+          business_impact: 20
+          feedback: "The attacker has already moved on to srv-app-01."
+      block_ip:
+        effect: no_effect
+        feedback: "The attacker now operates from inside the network."
+      close_false_positive:
+        score: -5
+
+  exfiltration:
+    description: "Customer table exfiltrated from srv-app-01 to the attacker over HTTPS"
+    emits:
+      - template: network_flow
+        rate: 30/min
+        vars: { src_host: "{pivot_host}", dst_ip: "{attacker_ip}", dst_port: "443", bytes: "52428800" }
+    alert:
+      rule: "Large outbound transfer to rare external IP"
+      severity: P1
+      source: "{pivot_host}"
+      target: "{attacker_ip}"
+    damage: 80
+
+terminal_states:
+  contained: { outcome: success }
+  exfiltration: { outcome: breach, damage: 80 }
+
+hints:
+  - "Start with the source: click its IP address on the alert. Its page shows which machines it contacted, and what it did there."
+  - "Failed logins are only attempts. What matters is whether one worked. Search the logs for `event.action:ssh_login AND event.outcome:success AND host.name:{target_host}`, and look for an address that also has many failures. If there is none, check again a few minutes later."
+  - "If a login worked, the attacker is already inside, and blocking their address won't log them out. Which account are they using? Think of what stops it from logging in again, and what ends the sessions it already has open."
+  - "Attackers often leave themselves a way back in. Collect forensics on the machine to find it, and do that before you reimage it: reimaging destroys the evidence."
+  - "Did they reach other machines? Open the page of the account they used, and look for logins on machines it doesn't normally use. Close the incident once the logs show the attacker is no longer active."
+
+playbook:
+  - "Triage the brute-force alert: confirm the source IP, the target host and the targeted usernames."
+  - "Hunt for a successful login from the same source (event.outcome:success after the failures)."
+  - "If one succeeded: disable the 'deploy' account and kill its sessions immediately."
+  - "Collect forensics on srv-web-02 before any rebuild: check authorized_keys, cron, bash history."
+  - "Scope lateral movement: any SSH from srv-web-02 to internal hosts with the same account."
+  - "Rebuild srv-web-02 once scoped, rotate deploy's keys, block the attacker IPs at the edge."
+  - "Close as true positive and document the timeline."

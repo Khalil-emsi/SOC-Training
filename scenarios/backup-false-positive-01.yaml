@@ -1,0 +1,94 @@
+# Nightly offsite backup: a large outbound transfer at 02:00 that looks like exfiltration.
+#
+# Correct handling: check the source (srv-backup-01, the backup server), the account
+# (svc_backup), the destination (the known offsite backup provider) and the schedule, then
+# close it as not an attack: benign true positive (the transfer is real, and legitimate) or
+# false positive. Any containment action breaks tonight's backup.
+
+id: backup-false-positive-01
+name: "Nightly backup job looks like exfiltration"
+category: false_positive
+mitre: [T1048]                    # what the activity resembles, not what it is
+severity: P3
+start_window: "01:45-02:15"
+weight: 2
+
+assets:
+  target_host: srv-backup-01
+  service_user: svc_backup
+  destination_ip: 198.51.100.20
+  destination_domain: vault.offsite-backup.example
+
+initial_state: transfer
+
+states:
+  transfer:
+    description: "Scheduled backup job replicates last night's snapshots to the offsite vault"
+    emits:
+      - template: cron_job_run
+        vars: { host: "{target_host}", user: "{service_user}", command_line: "/opt/backup/bin/replicate --target vault.offsite-backup.example" }
+      - template: dns_query
+        vars: { host: "{target_host}", query: "{destination_domain}", answer: "{destination_ip}" }
+      - template: network_flow
+        rate: 1/min              # like every other night (logs/noise.py): comparing must show it
+        vars: { src_host: "{target_host}", dst_ip: "{destination_ip}", dst_port: "443", bytes: "700000000" }
+    alert:
+      rule: "Large outbound data transfer (> 20 GB) from internal server"
+      severity: P3
+      source: "{target_host}"
+      target: "{destination_ip}"
+    escalate_after: 50m
+    next: completed
+    actions:
+      close_benign_true_positive:
+        score: +5
+        feedback: "Correct, and the precise answer: the large transfer is real, and it is the scheduled backup."
+      close_false_positive:
+        score: +5
+        feedback: "Correct: scheduled job, service account, known destination, normal volume. Strictly a benign true positive, as the transfer the rule describes did happen."
+      close_true_positive:
+        score: -3
+        feedback: "This was the nightly backup. Check the schedule and destination before classifying."
+      isolate_host:
+        target: "{target_host}"
+        effect: business_outage
+        business_impact: 25
+        score: -3
+        feedback: "Backup interrupted: tonight there is no offsite copy of production data."
+      block_ip:
+        target: "{destination_ip}"
+        effect: business_outage
+        business_impact: 15
+        score: -2
+        feedback: "You blocked the backup provider. Replication fails until the rule is removed."
+      disable_account:
+        target: "{service_user}"
+        effect: business_outage
+        business_impact: 15
+        score: -2
+        feedback: "Disabling svc_backup stopped every backup job, not just this one."
+      escalate_l2:
+        score: -1
+        feedback: "L2 would confirm it is the scheduled backup. Checking schedule and destination is L1 work."
+
+  completed:
+    description: "Backup replication finished normally"
+    emits:
+      - template: cron_job_run
+        vars: { host: "{target_host}", user: "{service_user}", command_line: "/opt/backup/bin/replicate --verify" }
+
+terminal_states:
+  completed: { outcome: benign }
+
+hints:
+  - "Start with the machine that sends the data: click it on the alert. The top of its page says what it is for."
+  - "Where is the data going? Click the other address on the alert. The top of its page says whether the company knows it."
+  - "Something started this transfer. Search the logs for `host.name:{target_host}` and look for the command that ran just before the alert, and the account that ran it."
+  - "Is this new, or does it happen regularly? Open the page of the destination for the last 24 hours and look for an earlier transfer like this one."
+  - "An alert can be right about what happened, and the activity can still be harmless. Read the three choices under Close, and pick the one your evidence supports."
+
+playbook:
+  - "Identify the source host and account: srv-backup-01 running as svc_backup."
+  - "Check the destination: 198.51.100.20 resolves to the known offsite backup provider."
+  - "Check timing and volume against the baseline: the job runs nightly at 02:00, ~20-40 GB."
+  - "No containment needed: close as benign true positive, noting the evidence that it is the backup."

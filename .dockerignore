@@ -1,0 +1,7 @@
+# Only what backend/Dockerfile copies.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app
+!scenarios
+**/__pycache__

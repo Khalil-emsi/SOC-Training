@@ -1,0 +1,170 @@
+# Asset inventory for the simulated company.
+#
+# The analyst sees this in the console to judge business impact. The engine uses
+# `criticality` for default consequences (e.g. isolating a critical host that is not
+# compromised causes an outage), and the noise generator draws hosts/users from here.
+#
+# All names are fictional. Domains use the reserved `.example` TLD and external IPs use
+# documentation ranges (RFC 5737), so nothing points at real infrastructure.
+
+company:
+  name: Halcyon Telecom
+  domain: halcyon.example
+  country: FR
+  timezone: Europe/Paris
+
+networks:
+  - { name: edge,         cidr: 10.10.0.0/24,  description: "Perimeter devices" }
+  - { name: dmz,          cidr: 10.10.1.0/24,  description: "Internet-facing services" }
+  - { name: servers,      cidr: 10.10.2.0/24,  description: "Internal servers" }
+  - { name: workstations, cidr: 10.10.10.0/24, description: "Employee endpoints" }
+  - { name: management,   cidr: 10.10.20.0/24, description: "IT / NOC management segment" }
+  - { name: telecom_core, cidr: 10.10.30.0/24, description: "Telecom network elements" }
+
+hosts:
+  # ---- Perimeter -------------------------------------------------------------------
+  - name: fw-edge-01
+    ip: 10.10.0.1
+    os: fortios
+    role: edge-firewall
+    description: "Perimeter firewall. All internet traffic passes through it."
+    criticality: critical
+    internet_facing: true
+
+  # ---- DMZ ---------------------------------------------------------------------------
+  - name: srv-web-01
+    ip: 10.10.1.11
+    os: ubuntu-22.04
+    role: public-website
+    description: "Public website node 1 (behind load balancer)."
+    criticality: high
+    internet_facing: true
+
+  - name: srv-web-02
+    ip: 10.10.1.12
+    os: ubuntu-22.04
+    role: public-website
+    description: "Public website node 2. SSH exposed for the deploy pipeline."
+    criticality: high
+    internet_facing: true
+
+  - name: gw-mail-01
+    ip: 10.10.1.25
+    os: appliance
+    role: email-gateway
+    description: "Inbound/outbound email security gateway."
+    criticality: high
+    internet_facing: true
+
+  # ---- Internal servers --------------------------------------------------------------
+  - name: srv-dc-01
+    ip: 10.10.2.10
+    os: windows-server-2022
+    role: domain-controller
+    description: "Active Directory domain controller."
+    criticality: critical
+
+  - name: srv-app-01
+    ip: 10.10.2.21
+    os: ubuntu-22.04
+    role: customer-portal-api
+    description: "Customer self-care portal backend."
+    criticality: high
+
+  - name: srv-db-01
+    ip: 10.10.2.31
+    os: ubuntu-22.04
+    role: production-db
+    description: "Production PostgreSQL: customer accounts and billing."
+    criticality: critical
+
+  - name: srv-file-01
+    ip: 10.10.2.41
+    os: windows-server-2022
+    role: file-server
+    description: "Departmental file shares (HR, finance, sales)."
+    criticality: high
+
+  - name: srv-backup-01
+    ip: 10.10.2.51
+    os: ubuntu-22.04
+    role: backup-server
+    description: "Nightly backups, replicated offsite at 02:00."
+    criticality: high
+
+  # ---- Management --------------------------------------------------------------------
+  - name: srv-jump-01
+    ip: 10.10.20.5
+    os: ubuntu-22.04
+    role: bastion
+    description: "SSH jump host for administrators."
+    criticality: high
+
+  - name: srv-scan-01
+    ip: 10.10.20.15
+    os: ubuntu-22.04
+    role: vulnerability-scanner
+    description: "Authorised vulnerability scanner, operated by IT."
+    criticality: medium
+    owner: s.benali
+
+  - name: ws-noc-01
+    ip: 10.10.20.31
+    os: windows-11
+    role: noc-console
+    description: "NOC monitoring console."
+    criticality: medium
+    owner: k.haddad
+
+  # ---- Telecom core ------------------------------------------------------------------
+  - name: ne-core-rtr-01
+    ip: 10.10.30.1
+    os: network-os
+    role: core-router
+    description: "Core IP router carrying subscriber traffic."
+    criticality: critical
+
+  - name: ne-sbc-01
+    ip: 10.10.30.10
+    os: network-os
+    role: session-border-controller
+    description: "SIP session border controller for voice services."
+    criticality: critical
+
+  # ---- Workstations ------------------------------------------------------------------
+  - { name: ws-ceo-01,   ip: 10.10.10.101, os: windows-11, role: workstation, criticality: medium, owner: a.okafor }
+  - { name: ws-cfo-01,   ip: 10.10.10.102, os: windows-11, role: workstation, criticality: medium, owner: m.laurent }
+  - { name: ws-dev-01,   ip: 10.10.10.111, os: ubuntu-22.04, role: workstation, criticality: low, owner: r.costa }
+  - { name: ws-dev-02,   ip: 10.10.10.112, os: windows-11, role: workstation, criticality: low, owner: l.kim }
+  - { name: ws-hr-01,    ip: 10.10.10.121, os: windows-11, role: workstation, criticality: low, owner: p.duarte }
+  - { name: ws-it-01,    ip: 10.10.10.131, os: windows-11, role: workstation, criticality: medium, owner: s.benali }
+  - { name: ws-fin-01,   ip: 10.10.10.141, os: windows-11, role: workstation, criticality: low, owner: e.schmidt }
+  - { name: ws-sales-01, ip: 10.10.10.151, os: windows-11, role: workstation, criticality: low, owner: d.moreau }
+
+users:
+  # ---- People ------------------------------------------------------------------------
+  - { username: a.okafor,  display_name: "Amara Okafor",   title: "Chief Executive Officer",  department: executive, role: executive, vip: true }
+  - { username: m.laurent, display_name: "Marc Laurent",   title: "Chief Financial Officer",  department: executive, role: executive, vip: true }
+  - { username: s.benali,  display_name: "Sami Benali",    title: "Systems Administrator",    department: it,        role: admin,     privileged: true }
+  - { username: k.haddad,  display_name: "Karima Haddad",  title: "NOC Engineer",             department: noc,       role: noc,       privileged: true }
+  - { username: n.fischer, display_name: "Nina Fischer",   title: "Network Engineer",         department: noc,       role: noc,       privileged: true }
+  - { username: r.costa,   display_name: "Rui Costa",      title: "Senior Developer",         department: engineering, role: developer }
+  - { username: l.kim,     display_name: "Lena Kim",       title: "Developer",                department: engineering, role: developer }
+  - { username: p.duarte,  display_name: "Paula Duarte",   title: "HR Manager",               department: hr,        role: hr }
+  - { username: e.schmidt, display_name: "Erik Schmidt",   title: "Accountant",               department: finance,   role: finance }
+  - { username: d.moreau,  display_name: "Damien Moreau",  title: "Key Account Manager",      department: sales,     role: sales }
+  - { username: c.rossi,   display_name: "Chiara Rossi",   title: "Customer Support Agent",   department: support,   role: support }
+
+  # ---- Service accounts --------------------------------------------------------------
+  - { username: deploy,         display_name: "CI/CD deploy account",       department: engineering, role: service, service_account: true }
+  - { username: svc_backup,     display_name: "Backup service account",     department: it,          role: service, service_account: true, privileged: true }
+  - { username: svc_scanner,    display_name: "Vulnerability scanner",      department: it,          role: service, service_account: true, privileged: true }
+  - { username: svc_monitoring, display_name: "Monitoring agent",           department: noc,         role: service, service_account: true }
+
+# Legitimate external endpoints. The noise generator talks to these, and false-positive
+# scenarios (e.g. the nightly offsite backup) rely on the analyst recognising them.
+known_external:
+  - { name: offsite-backup,  address: 198.51.100.20, domain: vault.offsite-backup.example, purpose: "Nightly offsite backup replication target" }
+  - { name: os-updates,      address: 198.51.100.40, domain: mirror.ubuntu-updates.example, purpose: "OS package mirror" }
+  - { name: saas-crm,        address: 203.0.113.80,  domain: crm.saas-vendor.example,     purpose: "Sales CRM (SaaS)" }
+  - { name: ci-runner,       address: 203.0.113.10,  domain: runner.ci-cloud.example,     purpose: "CI/CD runner: deploys to the web servers over SSH as 'deploy'" }

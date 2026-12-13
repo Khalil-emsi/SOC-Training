@@ -1,0 +1,102 @@
+# Services are added milestone by milestone:
+#   M1: redis (incident hidden state, simulated clock)
+#   M2: opensearch (+ optional dashboards: `docker compose --profile dashboards up -d`)
+#   M3: api, worker
+#   M4: frontend (the console: http://localhost:3000)
+#
+# Dev setup: no authentication anywhere, so every port is bound to 127.0.0.1 only.
+
+x-backend: &backend
+  image: soc-backend
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    OPENSEARCH_URL: http://opensearch:9200
+    DATABASE_URL: sqlite:////data/soc.sqlite3
+    TIME_SCALE: ${TIME_SCALE:-1}
+    BACKFILL: ${BACKFILL:-24h}
+    ANALYST_NAME: ${ANALYST_NAME:-analyst}
+  volumes:
+    - backend-data:/data
+    - ./scenarios:/srv/scenarios:ro        # edit a scenario, then restart api and worker
+  restart: unless-stopped
+
+services:
+  frontend:
+    image: soc-frontend
+    build: frontend
+    ports:
+      - "127.0.0.1:3000:8080"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    pull_policy: never                     # the image is built by the api service
+    depends_on:
+      api: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    environment:
+      discovery.type: single-node            # also relaxes production bootstrap checks
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:3.10.1
+    profiles: [dashboards]                   # optional, for power users
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    ports:
+      - "127.0.0.1:5601:5601"
+    depends_on:
+      opensearch: { condition: service_healthy }
+
+volumes:
+  backend-data:
+  redis-data:
+  opensearch-data:

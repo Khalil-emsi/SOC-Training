@@ -1,0 +1,4 @@
+# Normalise line endings so Windows checkouts don't fight the Linux containers and CI.
+* text=auto eol=lf
+*.png binary
+*.gif binary
