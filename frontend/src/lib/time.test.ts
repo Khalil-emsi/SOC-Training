@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { formatDate, formatSpan, formatTime, fromInput, simTimeAt, slaAt, toInput } from "./time";
 
 const now = "2026-01-15T03:00:00Z";
-const clock = { now, time_scale: 10, running: true, worker_alive: true };
+const clock = { now, time_scale: 10, running: true, worker_alive: true, ready: true };
 
 describe("simTimeAt", () => {
   test("runs at the simulation's speed", () => {

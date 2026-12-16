@@ -27,9 +27,9 @@ from app.assets.inventory import Criticality, Inventory
 from app.engine.actions import (
     ACTIONS,
     DEFAULT_CRITICAL_IMPACT,
-    DEFAULT_TARGET_VARS,
     RULE_FALLBACKS,
     ActionName,
+    TargetType,
     parse_action_key,
 )
 from app.engine.clock import Clock
@@ -39,6 +39,7 @@ from app.engine.incident import (
     ActivitySegment,
     Actor,
     AnalystStatus,
+    Closing,
     Incident,
     IncidentStatus,
     RaisedAlert,
@@ -47,7 +48,17 @@ from app.engine.incident import (
     TimelineEntry,
     TimelineKind,
 )
-from app.engine.schema import ActionRule, Effect, Outcome, Scenario, State
+from app.engine.schema import (
+    ActionRule,
+    Category,
+    Effect,
+    Message,
+    Outcome,
+    Scenario,
+    Severity,
+    State,
+    TerminalState,
+)
 from app.engine.store import IncidentStore
 from app.engine.units import format_duration
 
@@ -55,6 +66,12 @@ CONTAINED = "contained"
 
 TERMINAL_ACTIVITY = timedelta(minutes=15)
 """How long a terminal stage with its own events (e.g. exfiltration) keeps emitting."""
+
+RESURFACE_AFTER = timedelta(minutes=45)
+"""How long an attack can go on behind a closed incident before somebody notices. Long enough
+for the scenario's own alerts to come first, as they say more."""
+
+RESURFACE_RULE = "Suspicious activity continues after the incident was closed"
 
 
 class EngineError(ValueError):
@@ -212,10 +229,7 @@ class _Run:
         """What the rule expects the action to be aimed at. ``None`` = anything."""
         if rule is not None and rule.target is not None:
             return _normalize(self.resolve(rule.target))
-        var = DEFAULT_TARGET_VARS.get(ACTIONS[action].target_type)
-        if var is None:
-            return None
-        return _normalize(self.variables().get(var))
+        return _normalize(self.sc.default_target(action, self.inc.attacker_ip_index))
 
     def conditions_hold(self, conditions: Mapping[str, object]) -> bool:
         return all(self.inc.hidden.get(k) == v for k, v in conditions.items())
@@ -245,20 +259,14 @@ class _Run:
             inc.damage = max(inc.damage, state.damage)
             self.log_emissions(state, at)
             if state.alert is not None:
-                alert = RaisedAlert(
-                    at=at,
-                    rule=state.alert.rule,
-                    severity=state.alert.severity,
-                    state=name,
-                    **{role: self.resolve(v) for role, v in state.alert.entities.items()},
-                )
-                inc.alerts.append(alert)
-                self.log(
-                    at,
-                    Actor.SYSTEM,
-                    TimelineKind.ALERT,
-                    str(alert),
-                    hidden=False,
+                self.raise_alert(
+                    RaisedAlert(
+                        at=at,
+                        rule=state.alert.rule,
+                        severity=state.alert.severity,
+                        state=name,
+                        **{role: self.resolve(v) for role, v in state.alert.entities.items()},
+                    )
                 )
             if state.escalate_after is not None and state.next is not None:
                 self.schedule(ScheduledKind.ESCALATION, at + state.escalate_after, state=state.next)
@@ -270,7 +278,7 @@ class _Run:
             inc.damage = max(inc.damage, terminal.damage)
             inc.ended_at = at
             if terminal.outcome is Outcome.SUCCESS:
-                inc.contained_at = at
+                inc.stopped_at = inc.stopped_at or at
             # A terminal stage with its own activity (e.g. exfiltration) keeps producing
             # events for a while after the incident is decided.
             self.close_activity(at + TERMINAL_ACTIVITY)
@@ -322,6 +330,7 @@ class _Run:
     def halt(self, at: datetime, reason: str) -> None:
         if self.inc.status is IncidentStatus.ACTIVE:
             self.inc.status = IncidentStatus.HALTED
+            self.inc.stopped_at = at
             self.drop_escalations()
             self.close_activity(at)
             self.log(
@@ -330,6 +339,7 @@ class _Run:
                 TimelineKind.EFFECT,
                 f"Attacker progression halted: {reason}",
                 hidden=True,
+                halted=True,
             )
 
     # ------------------------------------------------------------------ scheduling
@@ -354,8 +364,33 @@ class _Run:
         elif item.kind is ScheduledKind.ACTION_COMPLETION:
             assert item.action_index is not None
             self.complete_action(self.inc.actions[item.action_index], at)
+        elif item.kind is ScheduledKind.RESURFACE:
+            self.resurface(at)
         else:
             self.trigger_delayed(item)
+
+    def resurface(self, at: datetime) -> None:
+        """Alert about an attack that goes on behind a closed incident, one severity higher."""
+        inc = self.inc
+        stopped = inc.status is IncidentStatus.HALTED or inc.outcome is Outcome.SUCCESS
+        if inc.closing is None or stopped or inc.alerts[-1].at > inc.closing.at:
+            return
+        levels = list(Severity)
+        worst = levels.index(min(a.severity for a in inc.alerts))
+        self.raise_alert(
+            inc.alerts[-1].model_copy(
+                update={
+                    "at": at,
+                    "rule": RESURFACE_RULE,
+                    "severity": levels[max(0, worst - 1)],
+                    "state": inc.current_state,
+                }
+            )
+        )
+
+    def raise_alert(self, alert: RaisedAlert) -> None:
+        self.inc.alerts.append(alert)
+        self.log(alert.at, Actor.SYSTEM, TimelineKind.ALERT, str(alert), hidden=False)
 
     def trigger_delayed(self, item: ScheduledItem) -> None:
         assert item.state is not None
@@ -383,7 +418,7 @@ class _Run:
         inc.status = IncidentStatus.ACTIVE
         inc.outcome = None
         inc.ended_at = None
-        inc.contained_at = None
+        inc.stopped_at = None
         inc.hidden["partially_contained"] = False
         self.log(
             at,
@@ -408,6 +443,8 @@ class _Run:
     def reopen(self, at: datetime) -> None:
         self.inc.analyst_status = AnalystStatus.IN_PROGRESS
         self.inc.classification = None
+        self.inc.closing = None
+        self.inc.scheduled = [s for s in self.inc.scheduled if s.kind != ScheduledKind.RESURFACE]
         self.log(at, Actor.ANALYST, TimelineKind.ANALYST_STATUS, "Incident reopened", hidden=False)
 
     def request_action(
@@ -439,10 +476,13 @@ class _Run:
         record.state = inc.current_state
         self.apply_builtin(record, at)
 
-        state = self.sc.states.get(inc.current_state)
+        stages: Mapping[str, State | TerminalState] = (
+            self.sc.terminal_states if inc.status is IncidentStatus.ENDED else self.sc.states
+        )
+        stage = stages.get(inc.current_state)
         match = None
-        if state is not None and inc.status is not IncidentStatus.ENDED:
-            match = self.match_rule(state, record.action, record.target)
+        if stage is not None:
+            match = self.match_rule(stage, record.action, record.target)
             inc.done_in_state.append((record.action, record.target))
 
         if match is None:
@@ -469,6 +509,14 @@ class _Run:
         elif record.action in CLOSES_AS:
             inc.analyst_status = AnalystStatus.CLOSED
             inc.classification = CLOSES_AS[record.action]
+            inc.closing = Closing(
+                at=at,
+                status=inc.status,
+                outcome=inc.outcome,
+                damage=inc.damage,
+                stopped_at=inc.stopped_at,
+                leftovers=self.has_leftovers(),
+            )
             self.log(
                 at,
                 Actor.ANALYST,
@@ -484,9 +532,20 @@ class _Run:
                     "Closed while the attack is still running: it continues silently",
                     hidden=True,
                 )
+            attack = self.sc.category is Category.TRUE_POSITIVE
+            if attack and inc.status is IncidentStatus.ACTIVE:
+                self.schedule(ScheduledKind.RESURFACE, at + RESURFACE_AFTER)
+
+    def has_leftovers(self) -> bool:
+        """Whether the attacker, now stopped, is due to come back."""
+        return any(
+            item.kind is ScheduledKind.DELAYED_CONSEQUENCE
+            and not (item.unless and self.conditions_hold(item.unless))
+            for item in self.inc.scheduled
+        )
 
     def match_rule(
-        self, state: State, action: ActionName, target: str | None
+        self, state: State | TerminalState, action: ActionName, target: str | None
     ) -> tuple[str, ActionRule] | None:
         compound = [k for k in state.actions if "+" in k and action in parse_action_key(k)]
         single = [k for k in (action, RULE_FALLBACKS.get(action)) if k in state.actions]
@@ -525,7 +584,7 @@ class _Run:
         record.score = rule.score
         record.feedback = rule.feedback
         inc.score += rule.score
-        self.add_business_impact(record, rule.business_impact, at)
+        self.add_business_impact(record, rule.business_impact, at, rule.message)
         inc.hidden.update(rule.sets)
 
         if rule.reveals:
@@ -633,8 +692,12 @@ class _Run:
         user = self.engine.inventory.users_by_name.get(target)
         return user is not None and user.vip
 
-    def add_business_impact(self, record: ActionRecord, impact: int, at: datetime) -> None:
+    def add_business_impact(
+        self, record: ActionRecord, impact: int, at: datetime, message: Message | None = None
+    ) -> None:
         if impact <= 0:
+            if message is not None:
+                self.send(message, at)
             return
         record.business_impact = impact
         self.inc.business_impact = min(100, self.inc.business_impact + impact)
@@ -645,6 +708,29 @@ class _Run:
             f"Business impact +{impact} from {record.action}",
             hidden=False,
             impact=impact,
+        )
+        self.send(message or self.complaint(record), at)
+
+    def complaint(self, record: ActionRecord) -> Message:
+        """What the company says about a disruption that the scenario has no message for."""
+        target = record.target
+        user = self.engine.inventory.users_by_name.get(target or "")
+        if user is not None:
+            text = f"{user.display_name} ({user.username}) suddenly can't log in. Was that you?"
+        elif ACTIONS[record.action].target_type is TargetType.HOST:
+            text = f"{target} has gone offline and people can't do their work. Was that you?"
+        else:
+            text = f"We can't reach {target} any more, and we need it. Was that you?"
+        return Message(sender="IT manager", text=text)
+
+    def send(self, message: Message, at: datetime) -> None:
+        self.log(
+            at,
+            Actor.COMPANY,
+            TimelineKind.MESSAGE,
+            self.resolve(message.text),
+            hidden=False,
+            sender=message.sender,
         )
 
 

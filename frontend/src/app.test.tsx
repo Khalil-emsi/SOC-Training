@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Alert, Incident, Pivot } from "./api/client";
-import { LiveProvider } from "./api/live";
+import type { Alert, Incident, Pivot, Player, Progress, Review } from "./api/client";
+import { createQueryClient } from "./api/query-client";
 import { App } from "./app";
 
 const NOW = "2026-01-15T03:10:00Z";
@@ -23,6 +23,39 @@ const ALERT: Alert = {
   sla_due_at: "2026-01-15T03:30:00Z",
   acknowledged_at: null,
   sla_breached: false,
+};
+
+const PLAYER: Player = { name: "Sam", level: "Trainee", is_admin: true };
+
+const PROGRESS: Progress = {
+  closed: 2,
+  handled_well: 2,
+  average: 81,
+  next_level: "Junior analyst",
+  still_needed: 1,
+  good_enough: 60,
+  results: [
+    {
+      id: 2,
+      incident_id: "INC-0001",
+      title: "Multiple failed SSH logins",
+      score: 92,
+      grade: "A",
+      hints_used: 1,
+      counted: true,
+      closed_at: "2026-12-15T10:00:00Z",
+    },
+    {
+      id: 1,
+      incident_id: null,
+      title: "Large upload",
+      score: 30,
+      grade: "F",
+      hints_used: 0,
+      counted: false,
+      closed_at: "2026-12-14T10:00:00Z",
+    },
+  ],
 };
 
 const EVENT = {
@@ -47,6 +80,63 @@ const INCIDENT: Incident = {
   findings: [],
   hints: { shown: [], total: 2 },
   timeline: [],
+  review: null,
+};
+
+const REVIEW: Review = {
+  verdict: "wrong",
+  title: "SSH brute force",
+  chosen: "false_positive",
+  best: "true_positive",
+  accepted: false,
+  why: "Nobody at the company asked for that.",
+  attack: "active",
+  score: {
+    total: 37,
+    grade: "F",
+    metrics: [
+      { name: "classification", points: 0, max: 25, why: "You chose the wrong classification." },
+      { name: "speed", points: 10, max: 10, why: "You opened the alert in time." },
+    ],
+    detect_seconds: 300,
+    stop_seconds: null,
+    damage: 20,
+    business_impact: 0,
+    hints_used: 1,
+  },
+  timeline: [
+    {
+      at: "2026-01-15T02:55:00Z",
+      side: "attacker",
+      message: "Guessing passwords",
+      after_closing: false,
+    },
+    { at: NOW, side: "analyst", message: "Incident closed", after_closing: false },
+    {
+      at: "2026-01-15T04:00:00Z",
+      side: "attacker",
+      message: "Stealing data",
+      after_closing: true,
+    },
+  ],
+  missed: ["03:05: Somebody logged in. No alert told you: this was only in the logs."],
+  techniques: [
+    { id: "T1110", name: "Brute Force", url: "https://attack.mitre.org/techniques/T1110/" },
+  ],
+  actions: [
+    {
+      actions: [
+        { action: "disable_account", target: "deploy" },
+        { action: "kill_sessions", target: "deploy" },
+      ],
+      verdict: "good",
+      why: "The attacker was thrown out.",
+    },
+  ],
+  steps: [
+    { do: "Search for a successful login.", why: "It means they are inside.", done: null },
+    { do: "Block the address.", why: "It stops the guessing.", done: false },
+  ],
 };
 
 const SPECS = [
@@ -112,6 +202,29 @@ const PIVOT = {
   latest: [EVENT],
 } as unknown as Pivot;
 
+const TRUTH = {
+  scenario_id: "ssh-01",
+  scenario_name: "SSH brute force",
+  category: "true_positive",
+  incident: {
+    outcome: "breach",
+    score: -20,
+    timeline: [
+      { at: "2026-01-15T02:55:00Z", kind: "state_entered", message: "Guessing passwords." },
+      { at: "2026-01-15T03:00:00Z", kind: "events", message: "40 events" },
+    ],
+    actions: [
+      {
+        action: "collect_forensics",
+        target: "srv-web-02",
+        requested_at: NOW,
+        score: 10,
+        feedback: "Good evidence.",
+      },
+    ],
+  },
+};
+
 class FakeSocket {
   static last: FakeSocket;
   onmessage?: (message: { data: string }) => void;
@@ -131,16 +244,41 @@ let incident: Incident;
 let sent: unknown[]; // request bodies
 let calls: string[];
 let searchError: string | null;
+let company: { health: number; messages: object[] };
+let player: Player | null;
+let companyDelay: number;
+let ready: boolean;
+let signInOptions: { providers: string[]; local: boolean };
 
 function respond(url: string, method: string, body: unknown): [number, unknown] {
   const { pathname } = new URL(url, "http://console");
+  if (pathname === "/api/auth") return [200, signInOptions];
+  if (pathname === "/api/auth/local") {
+    player = { ...PLAYER, name: (body as { name: string }).name };
+    return [200, player];
+  }
+  if (pathname === "/api/auth/sign-out" || (pathname === "/api/me" && method === "DELETE")) {
+    player = null;
+    return [204, null];
+  }
+  if (!player) return [401, { detail: "sign in first" }];
+  if (pathname === "/api/me") return [200, player];
+  if (pathname === "/api/me/progress") return [200, PROGRESS];
   if (pathname === "/api/alerts") return [200, alerts];
   if (pathname === "/api/clock")
-    return [200, { now: NOW, time_scale: 1, running: false, worker_alive: true }];
+    return [200, { now: NOW, time_scale: 1, running: false, worker_alive: true, ready }];
   if (pathname === "/api/search") {
     if (searchError) return [422, { detail: searchError }];
     return [200, { total: 1, start: "2026-01-15T02:10:00Z", end: NOW, hits: [EVENT] }];
   }
+  if (pathname === "/api/company") return [200, company];
+  if (pathname === "/api/incidents") return [200, [incident]];
+  if (pathname === "/api/admin/scenarios")
+    return [200, [{ id: "ssh-01", name: "SSH brute force" }]];
+  if (pathname === "/api/admin/incidents" || pathname === "/api/game/incidents")
+    return [201, { incident_id: "INC-0001" }];
+  if (pathname === "/api/admin/incidents/INC-0001/truth") return [200, TRUTH];
+  if (pathname === "/api/game/reset") return [204, null];
   if (pathname === "/api/actions") return [200, SPECS];
   if (pathname === "/api/assets") return [200, ASSETS];
   if (pathname === "/api/pivot/user/deploy") return [200, PIVOT];
@@ -161,6 +299,7 @@ function respond(url: string, method: string, body: unknown): [number, unknown] 
       const classification = request.action.replace("close_", "") as "false_positive";
       incident.status = "closed";
       incident.ticket = { ...incident.ticket, classification, closed_at: NOW };
+      incident.review = REVIEW;
     }
     return [200, action];
   }
@@ -182,13 +321,19 @@ beforeEach(() => {
   sent = [];
   calls = [];
   searchError = null;
+  company = { health: 100, messages: [] };
+  player = PLAYER;
+  ready = true;
+  companyDelay = 0;
+  signInOptions = { providers: [], local: true };
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     calls.push(decodeURIComponent(url).replaceAll("+", " "));
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (body) sent.push(body);
     const [status, answer] = respond(url, init?.method ?? "GET", body);
-    return new Response(JSON.stringify(answer), { status });
+    if (url === "/api/company") await new Promise((done) => setTimeout(done, companyDelay));
+    return new Response(status === 204 ? null : JSON.stringify(answer), { status });
   });
 });
 
@@ -198,18 +343,16 @@ afterEach(() => {
 });
 
 function open(path: string) {
+  const client = createQueryClient();
+  client.setQueryData(["me"], player); // known already, so that the console shows at once
   render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
-      <LiveProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-        </MemoryRouter>
-      </LiveProvider>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
-  FakeSocket.last.push({ type: "ready" });
+  if (player) FakeSocket.last.push({ type: "ready" });
   return userEvent.setup();
 }
 
@@ -249,6 +392,16 @@ test("a new alert appears by itself, and opening it assigns it", async () => {
   expect(within(inProgress).getByText(/opened after 10:00/)).toBeTruthy();
 });
 
+test("opening an alert leads to its page, however slow the rest is", async () => {
+  alerts = [ALERT];
+  const user = open("/");
+  const button = await screen.findByRole("button", { name: "Open incident" });
+  await screen.findByRole("button", { name: /^Business health/ });
+  companyDelay = 100; // long enough for the alert to leave the list first
+  await user.click(button);
+  await screen.findByRole("heading", { level: 1, name: ALERT.rule });
+});
+
 test("on the logs page, a new alert is announced until somebody opens it", async () => {
   open("/logs");
   await screen.findByRole("list", { name: "Events" });
@@ -259,6 +412,17 @@ test("on the logs page, a new alert is announced until somebody opens it", async
   alerts = [{ ...ALERT, status: "in_progress" }];
   FakeSocket.last.push({ type: "incident.updated", at: NOW });
   await waitFor(() => expect(screen.queryByText("New alert")).toBeNull());
+});
+
+test("colleagues complain, and the business health drops", async () => {
+  open("/");
+  await screen.findByRole("button", { name: "Business health 100 of 100" });
+  const message = { incident_id: "INC-0001", sender: "Web team", text: "The website is down" };
+  company = { health: 80, messages: [{ ...message, at: NOW }] };
+  FakeSocket.last.push({ type: "message.new", at: NOW, data: message });
+  await screen.findByRole("button", { name: "Business health 80 of 100" });
+  const notice = await screen.findByRole("link", { name: /Message from Web team/ });
+  expect(notice.getAttribute("href")).toBe("/incidents/INC-0001");
 });
 
 test("losing the connection is visible", async () => {
@@ -330,6 +494,43 @@ test("closing an incident records the classification and offers to reopen it", a
   expect(sent).toEqual([{ action: "close_benign_true_positive", note: "Scheduled backup" }]);
 });
 
+test("closing an incident shows whether that was right, and what would have been", async () => {
+  const user = open("/incidents/INC-0001");
+  const form = within(await screen.findByRole("region", { name: "Close" }));
+  expect(screen.queryByText(REVIEW.why)).toBeNull();
+  await user.click(form.getByRole("radio", { name: /^False positive/ }));
+  await user.type(form.getByLabelText("Evidence for that"), "Just noise");
+  await user.click(form.getByRole("button", { name: "Close incident" }));
+
+  const name = "That wasn't the right choice";
+  const result = within(await screen.findByRole("region", { name }));
+  expect(document.activeElement).toBe(result.getByRole("heading", { name }));
+  result.getByText("You closed it as false positive. It should have been true positive.");
+  result.getByText(REVIEW.why);
+  result.getByText(/^The attacker was still active/);
+  result.getByText("Disable account deploy and Kill sessions deploy");
+  result.getByText("The attacker was thrown out.");
+  result.getByText("It stops the guessing.");
+  expect(result.getAllByText(/^You did/)).toHaveLength(1); // not for the search
+
+  result.getByText("37 of 100");
+  result.getByText("0/25");
+  result.getByText("5 min");
+  expect(result.queryByText("Attack stopped after")).toBeNull(); // it never was
+  result.getByText(/^03:05: Somebody logged in/);
+  const story = result.getByRole("table");
+  const rows = within(story).getAllByRole("row").slice(1);
+  expect(rows.map((r) => r.textContent)).toEqual([
+    "02:55:00Guessing passwords",
+    "03:10:00Incident closed",
+    "After you closed it",
+    "04:00:00Stealing data",
+  ]);
+  expect(result.getByRole("link", { name: "Download report" }).getAttribute("href")).toBe(
+    "/api/incidents/INC-0001/report",
+  );
+});
+
 test("an incident that no longer exists leads back to the queue", async () => {
   open("/incidents/INC-0099");
   const message = await screen.findByRole("alert");
@@ -372,4 +573,133 @@ test("hints are shown one at a time, with searches that can be clicked", async (
   await user.click(hints.getByRole("button", { name: "Show the next hint" }));
   await waitFor(() => expect(hints.getAllByRole("listitem")).toHaveLength(2));
   expect(hints.queryByRole("button")).toBeNull();
+});
+
+test("the tabs lead to each page, and a lookup belongs to Search", async () => {
+  const user = open("/pivot/user/deploy");
+  const tab = (name: string) => screen.getByRole("link", { name });
+  expect(tab("Search").getAttribute("aria-current")).toBe("page");
+
+  for (const [name, title] of [
+    ["Search", "Search"],
+    ["Assets", "Assets"],
+    ["Results", "Results"],
+    ["Game", "Game"],
+    ["Admin", "Admin"],
+    ["Alerts", "Alerts"],
+  ] as const) {
+    await user.click(tab(name));
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeTruthy();
+    expect(tab(name).getAttribute("aria-current")).toBe("page");
+  }
+});
+
+test("a random incident is started without spoilers", async () => {
+  const user = open("/game");
+  await user.click(await screen.findByRole("button", { name: "Start a random incident" }));
+  await screen.findByText(/^Started\. Its alert/);
+  expect(calls).toContain("/api/game/incidents");
+  expect(calls.filter((c) => c.startsWith("/api/admin"))).toEqual([]);
+});
+
+test("an administrator can choose the incident", async () => {
+  const user = open("/admin");
+  await user.click(await screen.findByRole("button", { name: "Start SSH brute force" }));
+  await waitFor(() => expect(sent).toEqual([{ scenario_id: "ssh-01" }]));
+});
+
+test("a player who isn't an administrator can't get to the answers", async () => {
+  player = { ...PLAYER, is_admin: false };
+  open("/admin");
+  await screen.findByText(/There is no page here/);
+  expect(screen.queryByRole("link", { name: "Admin" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Game" })).toBeTruthy();
+});
+
+test("admin reveals the answer to an incident on request", async () => {
+  const user = open("/admin");
+  await user.click(await screen.findByRole("button", { name: "Show the answer for INC-0001" }));
+  await screen.findByText("A real attack: SSH brute force");
+  screen.getByText("The attacker reached their goal. Score so far: -20.");
+  screen.getByText("Guessing passwords.");
+  screen.getByText("Good evidence.");
+  expect(screen.queryByText("40 events")).toBeNull();
+});
+
+test("starting over has to be confirmed", async () => {
+  const user = open("/game");
+  await user.click(await screen.findByRole("button", { name: "Start over…" }));
+  expect(sent).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Delete and start over" }));
+  await screen.findByText(/^Done\. A new game/);
+  expect(sent).toEqual([{ confirm: true }]);
+});
+
+test("signing in with a name leads to the game, and signing out back again", async () => {
+  player = null;
+  const user = open("/");
+  await user.type(await screen.findByLabelText("Your name"), "Sam");
+  expect(screen.queryByRole("link", { name: /Continue with/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Start playing" }));
+  expect(sent).toEqual([{ name: "Sam" }]);
+
+  await user.click(await screen.findByRole("link", { name: "Sam, Trainee: your progress" }));
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByLabelText("Your name")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Alerts" })).toBeNull();
+});
+
+test("signing in with GitHub, and what happens when that fails", async () => {
+  player = null;
+  signInOptions = { providers: ["github"], local: false };
+  open("/?sign-in=failed");
+  const github = await screen.findByRole("link", { name: "Continue with GitHub" });
+  expect(github.getAttribute("href")).toBe("/api/auth/github/start");
+  expect(screen.getByRole("alert").textContent).toMatch(/Please try again/);
+  expect(screen.queryByLabelText("Your name")).toBeNull();
+});
+
+test("when the session has ended, the sign-in page comes back", async () => {
+  open("/");
+  await screen.findByText(/Nothing is waiting/);
+  player = null;
+  FakeSocket.last.push({ type: "clock.updated", at: NOW });
+  expect(await screen.findByLabelText("Your name")).toBeTruthy();
+});
+
+test("progress shows the level, and what is missing for the next", async () => {
+  open("/progress");
+  const level = within(await screen.findByRole("region", { name: "Your level" }));
+  level.getByText("Trainee");
+  expect(level.getByText(/more incident handled well/).textContent).toBe(
+    "1 more incident handled well until Junior analyst.",
+  );
+});
+
+test("results show the grade of each closed incident and lead to its review", async () => {
+  const user = open("/results");
+  const results = within(await screen.findByRole("region", { name: "Closed incidents" }));
+  const rows = results.getAllByRole("row").slice(1);
+  expect(rows.map((r) => /Practice/.test(r.textContent ?? ""))).toEqual([false, true]);
+  expect(rows[0]?.textContent).toMatch(/^A92 of 100Multiple failed SSH loginsINC-0001/);
+  expect(rows[1]?.textContent).toMatch(/^F30 of 100Large uploadFrom an earlier game/);
+  // The incident of an earlier game is gone, so only one can be opened.
+  expect(results.getAllByRole("link")).toHaveLength(1);
+  await user.click(results.getByRole("link", { name: "Multiple failed SSH logins" }));
+  expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+  expect(calls).toContain("/api/incidents/INC-0001");
+});
+
+test("deleting the account has to be confirmed", async () => {
+  const user = open("/progress");
+  await user.click(await screen.findByRole("button", { name: "Delete account…" }));
+  expect(player).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Delete everything" }));
+  expect(await screen.findByLabelText("Your name")).toBeTruthy();
+});
+
+test("a new game says that it isn't ready yet", async () => {
+  ready = false;
+  open("/");
+  expect(await screen.findByText(/^Getting your game ready/)).toBeTruthy();
 });

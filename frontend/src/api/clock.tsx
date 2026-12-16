@@ -11,7 +11,7 @@ export function useClock() {
       const clock = await api.clock();
       return { clock, receivedAt: performance.now() };
     },
-    refetchInterval: 5_000,
+    refetchInterval: ({ state }) => (state.data?.clock.ready === false ? 1_000 : 5_000),
   });
 }
 

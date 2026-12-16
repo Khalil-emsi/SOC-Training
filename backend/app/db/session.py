@@ -1,4 +1,4 @@
-"""Database engine and session factory (SQLite by default)."""
+"""Database engine and session factory: PostgreSQL, or SQLite for development and tests."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ SessionFactory = sessionmaker[Session]
 
 
 def make_session_factory(url: str) -> SessionFactory:
-    engine = create_engine(url)
+    engine = create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=20)
     if engine.dialect.name == "sqlite":
         event.listen(engine, "connect", _configure_sqlite)
     return sessionmaker(engine, expire_on_commit=False)

@@ -2,12 +2,13 @@
 
 Responses list their fields explicitly. The engine's own models hold hidden ground truth
 (attacker state, effect and score of each action, which scenario is running), so returning
-one from an analyst-facing route would give the answer away.
+one from an analyst-facing route would give the answer away. The exception is the review of
+an incident that has been closed.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any
 
@@ -16,8 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from app.assets.inventory import Company, ExternalService, Host, Network, User
 from app.db.models import AlertStatus
 from app.engine.actions import ActionName, TargetType
-from app.engine.incident import Actor, AnalystStatus, Classification, TimelineKind
-from app.engine.schema import Category, Severity
+from app.engine.incident import Actor, AnalystStatus, TimelineKind
+from app.engine.review import Review
+from app.engine.schema import Category, Classification, Severity
+from app.engine.scoring import Grade
 from app.engine.units import Duration
 from app.logs.ecs import Doc
 
@@ -103,6 +106,8 @@ class TimelineOut(_Out):
     actor: Actor
     kind: TimelineKind
     message: str
+    sender: str | None
+    """Who wrote it, for a message."""
 
 
 class HintsOut(_Out):
@@ -119,6 +124,22 @@ class IncidentDetail(IncidentSummary):
     """What forensics has uncovered."""
     hints: HintsOut
     timeline: list[TimelineOut]
+    review: Review | None
+    """What was right, what wasn't, and why. Only once the incident is closed."""
+
+
+class MessageOut(BaseModel):
+    incident_id: str
+    at: datetime
+    sender: str
+    text: str
+
+
+class CompanyOut(BaseModel):
+    health: int
+    """0-100: how little the company's work was disrupted in the last 24 hours."""
+    messages: list[MessageOut]
+    """From colleagues whose work was disrupted, newest first."""
 
 
 class ActionIn(_In):
@@ -190,11 +211,60 @@ class ClockOut(_Out):
     now: datetime
     time_scale: float
     running: bool
-    """False when paused, and when no worker is there to make time pass."""
+    """False when paused, when nobody has touched the game for a while, and when no worker is
+    there to make time pass."""
     worker_alive: bool
+    ready: bool
+    """False at the start of a game, while its history of logs is being written."""
 
 
-# ====================================================================== admin
+# ====================================================================== players
+
+
+class SignInOptions(BaseModel):
+    providers: list[str]
+    local: bool
+    """Whether any name will do, without a password."""
+
+
+class LocalSignIn(_In):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class PlayerOut(BaseModel):
+    name: str
+    is_admin: bool
+    level: str
+
+
+class ResultOut(_Out):
+    id: int
+    incident_id: str | None
+    """``None`` once the game it was played in is gone."""
+    title: str
+    score: int
+    grade: Grade
+    hints_used: int
+    counted: bool
+    """False if the player could know the answer before closing it."""
+    closed_at: datetime
+    """Real time."""
+
+
+class ProgressOut(BaseModel):
+    closed: int
+    """Incidents that count. Only the first time one is closed does."""
+    handled_well: int
+    average: int | None
+    next_level: str | None
+    still_needed: int
+    """Incidents to handle well until the next level."""
+    good_enough: int
+    """The score from which an incident counts as handled well."""
+    results: list[ResultOut]
+
+
+# ====================================================================== game and admin
 
 
 class ScenarioOut(_Out):
@@ -208,9 +278,7 @@ class ScenarioOut(_Out):
 
 
 class TriggerIn(_In):
-    scenario_id: str | None = Field(
-        default=None, description="Omit for a random one, so you don't know what is coming."
-    )
+    scenario_id: str
 
 
 class TriggerOut(_Out):
@@ -219,8 +287,9 @@ class TriggerOut(_Out):
 
 class ClockIn(_In):
     running: bool | None = None
-    time_scale: float | None = Field(default=None, gt=0, le=1000)
-    advance: Duration | None = Field(default=None, examples=["5m"])
+    time_scale: float | None = Field(default=None, gt=0, le=60)
+    advance: Duration | None = Field(default=None, le=timedelta(days=1), examples=["5m"])
+    """Limited, as logs are written for all of it."""
 
 
 class ResetIn(_In):

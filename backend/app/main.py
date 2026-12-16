@@ -14,19 +14,22 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 
-from app.api import admin, analyst, live, search
+from app.api import admin, analyst, game, live, players, search
 from app.config import Settings
 from app.engine.state_machine import EngineError, UnknownIncidentError
+from app.games import Games
 from app.logs.sinks import LogsUnavailableError, QuerySyntaxError
-from app.simulation import NotStartedError, Simulation
+from app.simulation import NotStartedError, TooManyIncidentsError
 
 DESCRIPTION = """
-Investigate and respond to simulated security incidents.
+**Want to play? The console is at [localhost:3000](http://localhost:3000).** This page is for
+developers: it lists the routes the console calls.
 
-All times are simulated time, in UTC. To play without the console: start an incident with
-`POST /admin/incidents`, read `GET /alerts`, investigate with `GET /search` and
-`GET /pivot/...`, and respond with `POST /incidents/{id}/actions`. Routes under `/admin`
-can give the answer away.
+All times are simulated time, in UTC. To play without the console: sign in with
+`POST /auth/local`, start an incident with `POST /game/incidents`, read `GET /alerts`,
+investigate with `GET /search` and `GET /pivot/...`, and respond with
+`POST /incidents/{id}/actions`. All of it is about the game of whoever is signed in. Routes
+under `/admin` give the answer away.
 """
 
 STATUS_CODES: dict[type[Exception], int] = {
@@ -35,31 +38,32 @@ STATUS_CODES: dict[type[Exception], int] = {
     QuerySyntaxError: 422,
     LogsUnavailableError: 503,
     NotStartedError: 503,
+    TooManyIncidentsError: 409,
     RedisError: 503,
 }
 
 
 def create_app(
-    simulation: Simulation | None = None, async_redis: redis.asyncio.Redis | None = None
+    games: Games | None = None, async_redis: redis.asyncio.Redis | None = None
 ) -> FastAPI:
-    """Tests pass their own simulation; otherwise it is built from the environment."""
-    sim = simulation or Simulation.from_settings(Settings())
+    """Tests pass their own games; otherwise everything is built from the environment."""
+    all_games = games or Games.from_settings(Settings())
     live_redis = async_redis or redis.asyncio.Redis.from_url(
-        sim.settings.redis_url, decode_responses=True
+        all_games.settings.redis_url, decode_responses=True
     )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        await run_in_threadpool(sim.create_tables)
+        await run_in_threadpool(all_games.create_tables)
         yield
         await live_redis.aclose()
 
     app = FastAPI(
         title="SOC Shift Simulator", version="0.1.0", description=DESCRIPTION, lifespan=lifespan
     )
-    app.state.simulation = sim
+    app.state.games = all_games
     app.state.async_redis = live_redis
-    for module in (analyst, search, admin, live):
+    for module in (players, analyst, search, game, admin, live):
         app.include_router(module.router)
     for error in STATUS_CODES:
         app.add_exception_handler(error, _error_response)

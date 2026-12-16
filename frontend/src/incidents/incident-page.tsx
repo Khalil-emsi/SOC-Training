@@ -10,6 +10,7 @@ import { Activity } from "./activity";
 import { CloseForm } from "./close-form";
 import { Hints } from "./hints";
 import { ResponseForm } from "./response-form";
+import { Review } from "./review";
 import { Summary } from "./summary";
 
 const STATUS = { new: "Not opened yet", in_progress: "In progress", closed: "Closed" };
@@ -61,9 +62,10 @@ export function IncidentPage() {
       </header>
 
       <Opening incident={incident} />
+      <Review incident={incident} />
 
       <div className="grid items-start gap-x-10 gap-y-8 lg:grid-cols-[minmax(0,1fr)_26rem]">
-        <div className="grid gap-8 lg:order-2">
+        <div className="card grid gap-6 p-5 lg:order-2">
           {incident.status === "in_progress" && (
             <>
               <ResponseForm incidentId={incident.id} />
@@ -122,7 +124,7 @@ function Opening({ incident }: { incident: Incident }) {
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-lg bg-panel px-4 py-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 card px-5 py-3">
       <p className={alert ? "font-semibold" : ""}>{text}</p>
       <button
         type="button"

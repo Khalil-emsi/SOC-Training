@@ -7,6 +7,26 @@ export type Clock = Schemas["ClockOut"];
 export type ClockChange = Schemas["ClockIn"];
 export type SearchResult = Schemas["SearchOut"];
 export type Incident = Schemas["IncidentDetail"];
+export type IncidentSummary = Schemas["IncidentSummary"];
+/** The engine's own record of an incident (backend/app/engine/incident.py), hidden parts too. */
+export type Truth = Omit<Schemas["TruthOut"], "incident"> & {
+  incident: {
+    outcome: string | null;
+    score: number;
+    timeline: { at: string; kind: string; message: string }[];
+    actions: {
+      action: ActionName;
+      target: string | null;
+      requested_at: string;
+      score: number;
+      feedback: string | null;
+    }[];
+  };
+};
+export type Player = Schemas["PlayerOut"];
+export type Progress = Schemas["ProgressOut"];
+export type Review = Schemas["Review"];
+export type Classification = Schemas["Classification"];
 export type IncidentAction = Schemas["ActionOut"];
 export type ActionName = Schemas["ActionName"];
 export type ActionRequest = Schemas["ActionIn"];
@@ -54,6 +74,9 @@ function send<T>(method: string, path: string, body?: unknown): Promise<T> {
   });
 }
 
+/** A download, not a request: for a plain link. */
+export const reportUrl = (id: string) => `/api${incidentPath(id)}/report`;
+
 const incidentPath = (id: string) => `/incidents/${encodeURIComponent(id)}`;
 
 export const api = {
@@ -73,8 +96,20 @@ export const api = {
   assets: () => request<Assets>("/assets"),
   pivot: (type: string, value: string, params: URLSearchParams) =>
     request<Pivot>(`/pivot/${type}/${encodeURIComponent(value)}?${params}`),
-  // Simulation controls. The spoilers under /admin are deliberately not here.
-  startIncident: () => send<{ incident_id: string }>("POST", "/admin/incidents", {}),
-  setClock: (change: ClockChange) => send<Clock>("PATCH", "/admin/clock", change),
-  reset: () => send<void>("POST", "/admin/reset", { confirm: true }),
+  company: () => request<Schemas["CompanyOut"]>("/company"),
+  incidents: () => request<IncidentSummary[]>("/incidents"),
+  signInOptions: () => request<Schemas["SignInOptions"]>("/auth"),
+  signIn: (name: string) => send<Player>("POST", "/auth/local", { name }),
+  signOut: () => send<void>("POST", "/auth/sign-out"),
+  me: () => request<Player>("/me"),
+  deleteAccount: () => send<void>("DELETE", "/me"),
+  progress: () => request<Progress>("/me/progress"),
+  startIncident: () => send<Schemas["TriggerOut"]>("POST", "/game/incidents"),
+  setClock: (change: ClockChange) => send<Clock>("PATCH", "/game/clock", change),
+  reset: () => send<void>("POST", "/game/reset", { confirm: true }),
+  // Spoilers: only for administrators.
+  scenarios: () => request<Schemas["ScenarioOut"][]>("/admin/scenarios"),
+  truth: (id: string) => request<Truth>(`/admin${incidentPath(id)}/truth`),
+  startChosenIncident: (scenario: string) =>
+    send<Schemas["TriggerOut"]>("POST", "/admin/incidents", { scenario_id: scenario }),
 };

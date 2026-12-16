@@ -7,8 +7,8 @@ Two ways to play:
   searchable logs.
 - One-shot commands (``sim start``, ``sim act``, ``sim advance``, ``sim status``,
   ``sim timeline``, ``sim search``) keep incidents and the simulated clock in Redis
-  between calls, and write logs to OpenSearch when ``OPENSEARCH_URL`` is set. They act on
-  the same simulation as the API and worker, if those are running.
+  between calls, and write logs to OpenSearch when ``OPENSEARCH_URL`` is set. That is a
+  simulation of its own: it doesn't touch the games of the players of the console.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ from app.assets.inventory import Inventory, load_inventory
 from app.engine.actions import ACTIONS, ActionName
 from app.engine.clock import ManualClock, SharedClock, utcnow
 from app.engine.incident import ActionRecord, Incident, TimelineEntry
+from app.engine.report import render_report
+from app.engine.review import review
 from app.engine.scenario_loader import ScenarioError, default_scenarios_dir, load_scenarios
 from app.engine.schema import Scenario
 from app.engine.state_machine import Engine, EngineError
@@ -293,6 +295,7 @@ REPL_HELP = """Commands:
   actions                        list response actions
   act <action> [target] -- note  take an action, with a justification note, e.g.
                                    act block_ip 185.220.101.14 -- brute force source
+  report                         how you did, once you have closed the incident
   hint                           where to look next, if you are stuck
   advance <duration>             move simulated time forward, e.g.  advance 5m
   search [-<dur>] <query>        search logs (needs OpenSearch), newest first. Lucene syntax:
@@ -333,6 +336,12 @@ class PlaySession:
             self.act(args, note)
         elif cmd == "hint":
             typer.echo(self.engine.hint(self.incident_id))
+        elif cmd == "report":
+            incident = self.engine.get(self.incident_id)
+            result = review(incident, self.scenario)
+            if result is None:
+                raise ValueError("close the incident first, e.g.  act close_true_positive -- why")
+            typer.echo(render_report(incident, result))
         elif cmd == "advance":
             self.advance(args)
         elif cmd == "search":

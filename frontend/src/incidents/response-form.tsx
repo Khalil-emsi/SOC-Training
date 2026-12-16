@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { Link } from "react-router";
 import type { ActionName, ActionSpec, Assets } from "../api/client";
 import { useAct, useActionSpecs, useAssets } from "../api/incidents";
-import { ACTION_TEXT, RESPONSES } from "../lib/actions";
+import { ACTION_TEXT, actionTitle, RESPONSES } from "../lib/actions";
 import { pivotPath } from "../lib/entities";
 import { NoteField } from "./note-field";
 
@@ -47,7 +47,7 @@ export function ResponseForm({ incidentId }: { incidentId: string }) {
       { action, target: needsTarget ? target : null, note },
       {
         onSuccess: (record) => {
-          const what = [ACTION_TEXT[record.action].label, record.target].filter(Boolean).join(" ");
+          const what = actionTitle(record);
           setDone(
             !record.completed_at
               ? `${what}: started. The activity will say when it has finished.`

@@ -19,7 +19,7 @@ T0 = datetime(2026, 1, 15, 3, 0, tzinfo=UTC)
 @pytest.fixture(autouse=True)
 def _isolated_from_the_real_simulation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never let a developer's environment point the tests at their running simulation."""
-    for name in ("REDIS_URL", "OPENSEARCH_URL", "OPENSEARCH_INDEX", "DATABASE_URL"):
+    for name in ("REDIS_URL", "OPENSEARCH_URL", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -93,6 +93,7 @@ def minimal_scenario(**overrides: Any) -> dict[str, Any]:
             "contained": {"outcome": "success"},
             "breach": {"outcome": "breach", "damage": 90},
         },
+        "answer": {"classification": "true_positive", "why": "It was an attack."},
     }
     data.update(overrides)
     return data

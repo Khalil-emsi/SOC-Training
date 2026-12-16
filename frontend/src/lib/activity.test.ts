@@ -14,6 +14,7 @@ test("merges alerts, actions, notes and engine events, newest first", () => {
     ticket: { notes: [{ id: 1, at: at(2), author: "analyst", text: "Odd source" }] },
     timeline: [
       { at: at(0), actor: "system", kind: "alert_raised", message: "told by the alert" },
+      { at: at(4), actor: "company", kind: "message", message: "It's down", sender: "Web team" },
       { at: at(5), actor: "system", kind: "revealed", message: "Revealed: authorized_keys" },
       { at: at(6), actor: "analyst", kind: "analyst_status", message: "Incident closed as tp" },
     ],
@@ -21,6 +22,7 @@ test("merges alerts, actions, notes and engine events, newest first", () => {
   expect(buildActivity(incident).map((i) => i.text)).toEqual([
     "Close as true positive",
     "Forensics found: authorized keys",
+    "It's down",
     "Kill sessions deploy",
     "Odd source",
     "Failed logins",

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 import { entityOf, pivotPath } from "../lib/entities";
 import { type Filter, flattenDoc } from "../lib/search";
@@ -14,6 +14,30 @@ const COLUMNS = ["host.name", "user.name", "source.ip"];
 /** Not exact values, so they can't be filtered on. */
 const UNFILTERABLE = new Set(["@timestamp", "message"]);
 
+const GRID =
+  "lg:grid lg:grid-cols-[9.5rem_8.5rem_8rem_8.5rem_minmax(0,1fr)] flex flex-wrap gap-x-4 px-4";
+
+/** A card around the rows, with column names where the rows have columns. */
+export function LogList({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="card overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={`${GRID} max-lg:hidden border-b border-line bg-raised/60 py-2 text-sm font-medium text-muted`}
+      >
+        <span className="pl-4">Time</span>
+        <span>Host</span>
+        <span>User</span>
+        <span>Source IP</span>
+        <span>Message</span>
+      </div>
+      <ul aria-label={label} className="divide-y divide-line">
+        {children}
+      </ul>
+    </div>
+  );
+}
+
 export function LogRow({ doc, onFilter }: LogRowProps) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
@@ -23,8 +47,8 @@ export function LogRow({ doc, onFilter }: LogRowProps) {
   const toggle = () => setOpen(!open);
 
   return (
-    <li className={open ? "bg-panel" : "hover:bg-panel"}>
-      <div className="narrow flex flex-wrap gap-x-4 px-2 py-1.5 lg:grid lg:grid-cols-[9.5rem_8.5rem_7.5rem_8.5rem_minmax(0,1fr)]">
+    <li className={open ? "bg-water/60" : "hover:bg-water/60"}>
+      <div className={`${GRID} py-2`}>
         <button
           type="button"
           className="flex gap-2 text-left whitespace-nowrap tabular-nums"
@@ -53,10 +77,7 @@ export function LogRow({ doc, onFilter }: LogRowProps) {
         {/* A larger target for the mouse. Keyboards and screen readers have the button above. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: see above */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: see above */}
-        <span
-          className="basis-full cursor-pointer truncate font-mono text-[0.8125rem] leading-6"
-          onClick={toggle}
-        >
+        <span className="narrow basis-full cursor-pointer truncate" onClick={toggle}>
           {values.get("message")?.[0]}
         </span>
       </div>
@@ -67,11 +88,11 @@ export function LogRow({ doc, onFilter }: LogRowProps) {
         >
           {fields.map(([field, all]) => (
             <div key={field} className="contents">
-              <dt className="narrow text-muted">{field}</dt>
+              <dt className="text-muted">{field}</dt>
               <dd className="mb-2 min-w-0 sm:mb-0">
                 {[...new Set(all)].map((value) =>
                   UNFILTERABLE.has(field) ? (
-                    <span key={value} className="font-mono text-sm break-words">
+                    <span key={value} className="break-words">
                       {value}
                     </span>
                   ) : (
@@ -79,7 +100,7 @@ export function LogRow({ doc, onFilter }: LogRowProps) {
                       <FilterButton wrap field={field} value={value} onFilter={onFilter} />
                       <button
                         type="button"
-                        className="narrow shrink-0 text-sm text-muted hover:text-ink hover:underline"
+                        className="shrink-0 text-sm text-muted hover:text-ink hover:underline"
                         aria-label={`Exclude ${field} ${value}`}
                         onClick={() => onFilter({ field, value, exclude: true })}
                       >
@@ -105,7 +126,7 @@ function PivotLink({ field, value }: { field: string; value: string }) {
   return (
     <Link
       to={pivotPath(type, value)}
-      className="narrow shrink-0 text-sm text-plume hover:underline"
+      className="shrink-0 text-sm text-plume hover:underline"
       aria-label={`Pivot on ${type} ${value}`}
     >
       pivot

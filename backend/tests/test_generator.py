@@ -293,6 +293,12 @@ def test_opensearch_roundtrip(
     assert "srv-web-02" not in {b.key for b in pivot.related[PivotField.HOST]}
 
     assert inc.id
+    opensearch_sink.delete_before(T0 + timedelta(minutes=10))
+    opensearch_sink.client.indices.refresh(index=opensearch_sink.index)
+    assert (
+        opensearch_sink.search("*", T0 - timedelta(hours=1), T0 + timedelta(minutes=9)).total == 0
+    )
+    assert opensearch_sink.search("*", *window).total > 500
     opensearch_sink.delete_index()
     with pytest.raises(LogsUnavailableError):
         opensearch_sink.search("*", *window)

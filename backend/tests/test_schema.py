@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import time, timedelta
 from pathlib import Path
 from typing import Any
@@ -84,6 +84,27 @@ BROKEN: list[tuple[str, Mutator, str]] = [
         "hint with unknown variable",
         lambda d: d.update(hints=["Look at {missing_var}"]),
         "unknown variable {missing_var}",
+    ),
+    ("no answer", lambda d: d.pop("answer"), "answer"),
+    (
+        "answer that contradicts the category",
+        lambda d: d["answer"].update(classification="false_positive"),
+        "false_positive doesn't fit category true_positive",
+    ),
+    (
+        "playbook with unknown variable",
+        lambda d: d.update(playbook=[{"do": "Look", "why": "{missing_var}"}]),
+        "unknown variable {missing_var}",
+    ),
+    (
+        "playbook with unknown action",
+        lambda d: d.update(playbook=[{"do": "x", "why": "y", "action": "nuke_host"}]),
+        "unknown action in 'nuke_host'",
+    ),
+    (
+        "playbook with unknown state",
+        lambda d: d.update(playbook=[{"do": "x", "why": "y", "if_reached": "nope"}]),
+        "if_reached 'nope' is not a state",
     ),
     (
         "reveals without items",
@@ -226,3 +247,24 @@ def test_new_scenario_needs_no_code(tmp_path: Path, inventory: Inventory) -> Non
 
 def test_shipped_scenarios_load(scenarios: dict[str, Scenario]) -> None:
     assert {"ssh-bruteforce-01", "backup-false-positive-01"} <= set(scenarios)
+
+
+def test_terminal_states_can_only_clean_up() -> None:
+    def scenario(rule: Mapping[str, object]) -> Scenario:
+        contained = {"outcome": "success", "actions": {"reimage_host": rule}}
+        breach = {"outcome": "breach"}
+        return Scenario.model_validate(
+            minimal_scenario(terminal_states={"contained": contained, "breach": breach})
+        )
+
+    scenario({"effect": "evidence_lost", "sets": {"clean": True}})
+    for rule in (
+        {"effect": "contained"},
+        {"delayed": {"after": "1h", "trigger_scenario_state": "a"}},
+    ):
+        with pytest.raises(ValidationError, match="the attack is over"):
+            scenario(rule)
+    with pytest.raises(ValidationError, match=r"terminal state 'contained'.*nothing sets"):
+        scenario({"when": {"never_set": True}})
+    with pytest.raises(ValidationError, match=r"unknown variable \{nope\}"):
+        scenario({"message": {"sender": "IT manager", "text": "{nope} is down"}})

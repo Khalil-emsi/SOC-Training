@@ -3,20 +3,27 @@
 #   M2: opensearch (+ optional dashboards: `docker compose --profile dashboards up -d`)
 #   M3: api, worker
 #   M4: frontend (the console: http://localhost:3000)
+#   Accounts: postgres (players, their results, and what they see of their game)
 #
-# Dev setup: no authentication anywhere, so every port is bound to 127.0.0.1 only.
+# For your own computer: players sign in by typing a name, and the databases have no real
+# password. So every port is bound to 127.0.0.1 only.
 
 x-backend: &backend
   image: soc-backend
   environment:
     REDIS_URL: redis://redis:6379/0
     OPENSEARCH_URL: http://opensearch:9200
-    DATABASE_URL: sqlite:////data/soc.sqlite3
+    DATABASE_URL: postgresql+psycopg://soc:soc@postgres:5432/soc
     TIME_SCALE: ${TIME_SCALE:-1}
     BACKFILL: ${BACKFILL:-24h}
-    ANALYST_NAME: ${ANALYST_NAME:-analyst}
+    PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+    LOCAL_LOGIN: ${LOCAL_LOGIN:-true}
+    GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+    GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ADMINS: ${ADMINS:-local:*}
   volumes:
-    - backend-data:/data
     - ./scenarios:/srv/scenarios:ro        # edit a scenario, then restart api and worker
   restart: unless-stopped
 
@@ -39,6 +46,7 @@ services:
       - "127.0.0.1:8000:8000"
     depends_on:
       redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -53,6 +61,20 @@ services:
       api: { condition: service_healthy }
       opensearch: { condition: service_healthy }
 
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: soc
+      POSTGRES_PASSWORD: soc
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U soc -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     ports:
@@ -64,6 +86,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
 
   opensearch:
     image: opensearchproject/opensearch:3.10.1
@@ -84,6 +107,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+    restart: unless-stopped
 
   opensearch-dashboards:
     image: opensearchproject/opensearch-dashboards:3.10.1
@@ -97,6 +121,6 @@ services:
       opensearch: { condition: service_healthy }
 
 volumes:
-  backend-data:
+  postgres-data:
   redis-data:
   opensearch-data:

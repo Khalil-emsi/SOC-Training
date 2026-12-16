@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.engine.actions import ActionName
-from app.engine.schema import Effect, HiddenValue, Outcome, Severity
+from app.engine.schema import Classification, Effect, HiddenValue, Outcome, Severity
 
 
 class IncidentStatus(StrEnum):
@@ -35,15 +35,6 @@ class AnalystStatus(StrEnum):
     CLOSED = "closed"
 
 
-class Classification(StrEnum):
-    TRUE_POSITIVE = "true_positive"
-    """A real attack."""
-    BENIGN_TRUE_POSITIVE = "benign_true_positive"
-    """The alert was right about what happened, but it was legitimate."""
-    FALSE_POSITIVE = "false_positive"
-    """The alert was wrong."""
-
-
 CLOSES_AS: dict[ActionName, Classification] = {
     ActionName.CLOSE_TRUE_POSITIVE: Classification.TRUE_POSITIVE,
     ActionName.CLOSE_BENIGN_TRUE_POSITIVE: Classification.BENIGN_TRUE_POSITIVE,
@@ -56,6 +47,8 @@ class Actor(StrEnum):
     ATTACKER = "attacker"
     ANALYST = "analyst"
     SYSTEM = "system"
+    COMPANY = "company"
+    """Colleagues, who notice when their work is disrupted."""
 
 
 class TimelineKind(StrEnum):
@@ -73,6 +66,7 @@ class TimelineKind(StrEnum):
     INCIDENT_ENDED = "incident_ended"
     ANALYST_STATUS = "analyst_status"
     HINT = "hint"
+    MESSAGE = "message"
 
 
 class TimelineEntry(BaseModel):
@@ -82,6 +76,11 @@ class TimelineEntry(BaseModel):
     message: str
     hidden: bool = False
     data: dict[str, Any] = {}
+
+    @property
+    def sender(self) -> str | None:
+        """Who wrote it, for a message."""
+        return self.data.get("sender")
 
 
 class RaisedAlert(BaseModel):
@@ -143,6 +142,8 @@ class ScheduledKind(StrEnum):
     ESCALATION = "escalation"
     ACTION_COMPLETION = "action_completion"
     DELAYED_CONSEQUENCE = "delayed_consequence"
+    RESURFACE = "resurface"
+    """The attack goes on although the incident was closed: somebody notices."""
 
 
 class ScheduledItem(BaseModel):
@@ -155,6 +156,21 @@ class ScheduledItem(BaseModel):
     action_index: int | None = None
     """Action completion: index into ``Incident.actions``."""
     unless: dict[str, HiddenValue] = {}
+
+
+class Closing(BaseModel):
+    """Where the attack stood when the analyst closed the incident.
+
+    The attack can go on, or come back. That doesn't change how good closing it was.
+    """
+
+    at: datetime
+    status: IncidentStatus
+    outcome: Outcome | None
+    damage: int
+    stopped_at: datetime | None
+    leftovers: bool
+    """Whether the attacker had a way back in."""
 
 
 class Incident(BaseModel):
@@ -174,7 +190,8 @@ class Incident(BaseModel):
     """Actions completed in the current state (for compound action rules)."""
     scheduled: list[ScheduledItem] = []
     activity: list[ActivitySegment] = []
-    contained_at: datetime | None = None
+    stopped_at: datetime | None = None
+    """When the attack was contained, or halted for the time being."""
     ended_at: datetime | None = None
 
     # ---- analyst-visible -------------------------------------------------------------
@@ -182,12 +199,17 @@ class Incident(BaseModel):
     revealed: list[str] = []
     analyst_status: AnalystStatus = AnalystStatus.NEW
     classification: Classification | None = None
+    closing: Closing | None = None
+    """Set while the incident is closed."""
+    spoiled: bool = False
+    """Whether the player could know the answer beforehand: they chose it, or looked it up."""
     escalated: bool = False
     opened_at: datetime | None = None
     actions: list[ActionRecord] = []
 
-    # ---- scoring (M1: running totals; full scoring in M5) ----------------------------
+    # ---- running totals (the score of the report is worked out in scoring.py) ---------
     score: int = 0
+    """Sum of the ``score`` of the rules that applied."""
     business_impact: int = Field(default=0, ge=0, le=100)
 
     timeline: list[TimelineEntry] = []

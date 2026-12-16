@@ -12,7 +12,7 @@ import {
 } from "../lib/entities";
 import { type Filter, parseState, type SearchState, toParams } from "../lib/search";
 import { formatDate, formatTime } from "../lib/time";
-import { LogRow } from "../logs/log-row";
+import { LogList, LogRow } from "../logs/log-row";
 import { RangePicker } from "../logs/range-picker";
 import { Histogram } from "./histogram";
 
@@ -66,18 +66,16 @@ function PivotView({ type, value }: { type: EntityType; value: string }) {
       </header>
 
       {error && (
-        <p role="alert" className="rounded-lg border border-p1 px-4 py-3">
+        <p role="alert" className="rounded-lg border border-p1 bg-panel px-4 py-3">
           {error.message}
         </p>
       )}
       {pivot && !error && pivot.total === 0 && (
-        <p className="rounded-lg border border-line px-4 py-6 text-muted">
-          No events in this time range. Try a longer one.
-        </p>
+        <p className="card px-5 py-6">No events in this time range. Try a longer one.</p>
       )}
       {pivot && !error && pivot.total > 0 && (
         <>
-          <section aria-label="Events over time" className="rounded-lg bg-panel p-4">
+          <section aria-label="Events over time" className="card p-5">
             <p className="mb-3">
               <strong className="text-lg tabular-nums">{pivot.total.toLocaleString("en")}</strong>{" "}
               {pivot.total === 1 ? "event" : "events"}
@@ -96,7 +94,7 @@ function PivotView({ type, value }: { type: EntityType; value: string }) {
             />
           </section>
 
-          <div className="grid gap-x-8 gap-y-6 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="card grid gap-x-10 gap-y-6 p-5 sm:grid-cols-2 xl:grid-cols-4">
             <Ranking
               title="What happened"
               buckets={pivot.actions}
@@ -126,14 +124,14 @@ function PivotView({ type, value }: { type: EntityType; value: string }) {
                 Latest events
               </h2>
               <Link to={logsPath()} className="link">
-                See all in the logs
+                See all in Search
               </Link>
             </div>
-            <ul className="divide-y divide-line border-y border-line">
+            <LogList label="Latest events">
               {latest.map(({ key, doc }) => (
                 <LogRow key={key} doc={doc} onFilter={(f) => navigate(logsPath(f))} />
               ))}
-            </ul>
+            </LogList>
           </section>
         </>
       )}
@@ -217,7 +215,7 @@ function Ranking({ title, buckets, href, label = (key) => key }: RankingProps) {
     <section>
       <h2 className="mb-2 font-semibold">{title}</h2>
       {buckets.length ? (
-        <ul className="narrow grid gap-1">
+        <ul className="grid gap-1">
           {buckets.map(({ key, count }) => (
             <li key={key} className="flex justify-between gap-4">
               <Link to={href(key)} className="link min-w-0 truncate">

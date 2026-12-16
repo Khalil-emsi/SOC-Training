@@ -1,11 +1,14 @@
 """The HTTP and WebSocket API, with the worker stepped by hand.
 
-Redis is faked, the database is a temporary SQLite file, and the log sink records what it
-is given. Search against a real OpenSearch is covered in ``test_generator.py``.
+Redis is faked, the database is a temporary SQLite file (or ``SOC_TEST_DATABASE_URL``, which
+gets emptied), and the log sink records what it
+is given. Search against a real OpenSearch is covered in ``test_generator.py``, and several
+players at once in ``test_players.py``.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -21,12 +24,10 @@ from sqlalchemy import text
 
 from app.assets.inventory import Inventory
 from app.config import Settings
+from app.db.models import Base
 from app.db.session import create_tables, make_session_factory
-from app.engine.clock import SharedClock
 from app.engine.schema import Scenario
-from app.engine.state_machine import Engine
-from app.engine.store import RedisStore
-from app.events import EventBus
+from app.games import Games
 from app.logs.ecs import Doc
 from app.logs.sinks import OpenSearchSink
 from app.main import create_app
@@ -66,9 +67,9 @@ class FakeOpenSearch:
 
 
 class RecordingSink(OpenSearchSink):
-    def __init__(self) -> None:
+    def __init__(self, index: str) -> None:
         self.fake = FakeOpenSearch()
-        super().__init__(self.fake)  # type: ignore[arg-type]
+        super().__init__(self.fake, index)  # type: ignore[arg-type]
         self.docs: list[Doc] = []
         self.down = False
 
@@ -81,15 +82,20 @@ class RecordingSink(OpenSearchSink):
     def delete_index(self) -> None:
         self.docs.clear()
 
+    def delete_before(self, limit: datetime) -> None:
+        self.docs = [d for d in self.docs if datetime.fromisoformat(d["@timestamp"]) >= limit]
+
 
 class Game:
-    """A client, plus the worker and the real time it lives in."""
+    """The client of a signed-in player, plus the worker and the real time it lives in."""
 
-    def __init__(self, client: TestClient, worker: Worker, real: RealTime) -> None:
+    def __init__(self, client: TestClient, worker: Worker, real: RealTime, name: str) -> None:
         self.http = client
         self.worker = worker
-        self.sim = worker.sim
         self.real = real
+        sign_in(client, name)
+        worker.step()
+        self.sim = _simulation_of(worker.games, name)
 
     @property
     def sink(self) -> RecordingSink:
@@ -103,7 +109,7 @@ class Game:
 
     def wait(self, minutes: float) -> None:
         """Let simulated time pass, as the worker would see it."""
-        self.http.patch("/admin/clock", json={"advance": f"{int(minutes * 60)}s"})
+        self.http.patch("/game/clock", json={"advance": f"{int(minutes * 60)}s"})
         self.worker.step()
 
     def act(self, incident_id: str, action: str, target: str | None = None) -> Any:
@@ -117,6 +123,17 @@ class Game:
 
     def truth(self, incident_id: str) -> Any:
         return self.http.get(f"/admin/incidents/{incident_id}/truth").json()["incident"]
+
+
+def sign_in(client: TestClient, name: str) -> None:
+    """Any request from a player creates their game."""
+    assert client.post("/auth/local", json={"name": name}).status_code == 200
+    assert client.get("/alerts").json() == []
+
+
+def _simulation_of(games: Games, name: str) -> Simulation:
+    (game,) = [g for g in games.being_played() if g.analyst == name]
+    return games.simulation(game)
 
 
 @pytest.fixture
@@ -135,36 +152,56 @@ def extra_scenarios() -> dict[str, Scenario]:
 
 
 @pytest.fixture
-def simulation(
-    tmp_path: Path,
+def settings(tmp_path: Path) -> Settings:
+    database_url = os.environ.get("SOC_TEST_DATABASE_URL")
+    if database_url:
+        with make_session_factory(database_url).begin() as session:
+            Base.metadata.drop_all(session.connection())
+    return Settings(
+        _env_file=None,
+        database_url=database_url or f"sqlite:///{(tmp_path / 'test.sqlite3').as_posix()}",
+        backfill=timedelta(minutes=10),
+        local_login=True,
+    )
+
+
+@pytest.fixture
+def games(
+    settings: Settings,
     inventory: Inventory,
     scenarios: dict[str, Scenario],
     extra_scenarios: dict[str, Scenario],
     redis_server: fakeredis.FakeServer,
     real: RealTime,
-) -> Simulation:
-    database = f"sqlite:///{(tmp_path / 'test.sqlite3').as_posix()}"
-    settings = Settings(_env_file=None, database_url=database, backfill=timedelta(minutes=10))
-    client = fakeredis.FakeRedis(server=redis_server, decode_responses=True)
-    store = RedisStore(client)
-    clock = SharedClock(store, real)
-    engine = Engine({**scenarios, **extra_scenarios}, inventory, store, clock)
-    sessions = make_session_factory(database)
-    return Simulation(settings, engine, clock, RecordingSink(), sessions, EventBus(client))
+) -> Games:
+    sinks: dict[str, RecordingSink] = {}
+    return Games(
+        settings,
+        {**scenarios, **extra_scenarios},
+        inventory,
+        fakeredis.FakeRedis(server=redis_server, decode_responses=True),
+        lambda index: sinks.setdefault(index, RecordingSink(index)),
+        make_session_factory(settings.database_url),
+        real,
+        lambda _: [index for index, sink in sinks.items() if sink.docs],
+    )
 
 
 @pytest.fixture
-def client(simulation: Simulation, redis_server: fakeredis.FakeServer) -> Iterator[TestClient]:
+def client(games: Games, redis_server: fakeredis.FakeServer) -> Iterator[TestClient]:
     async_redis = fakeredis.FakeAsyncRedis(server=redis_server, decode_responses=True)
-    with TestClient(create_app(simulation, async_redis)) as client:
+    with TestClient(create_app(games, async_redis)) as client:
         yield client
 
 
 @pytest.fixture
-def game(client: TestClient, simulation: Simulation, real: RealTime) -> Game:
-    worker = Worker(simulation)
-    worker.step()
-    return Game(client, worker, real)
+def worker(games: Games) -> Worker:
+    return Worker(games)
+
+
+@pytest.fixture
+def game(client: TestClient, worker: Worker, real: RealTime) -> Game:
+    return Game(client, worker, real, "analyst")
 
 
 # ====================================================================== playing
@@ -220,7 +257,7 @@ def test_slow_action_completes_in_the_worker(game: Game) -> None:
 
 def test_worker_moves_the_attack_in_real_time(game: Game) -> None:
     incident_id = game.start()
-    game.http.patch("/admin/clock", json={"time_scale": 60})
+    game.http.patch("/game/clock", json={"time_scale": 60})
     for _ in range(13):
         game.real.sleep(1)
         game.worker.step()
@@ -256,12 +293,18 @@ def test_analyst_routes_never_reveal_the_truth(game: Game) -> None:
         game.http.post(f"/incidents/{incident_id}/open"),
         game.act(incident_id, "block_ip", ATTACKER),
         game.act(incident_id, "isolate_host", "srv-db-01"),
-        game.act(incident_id, "close_false_positive"),
     ]
     game.wait(45)  # all the way to the breach
     responses += [
         game.http.get(path)
-        for path in ("/alerts", "/incidents", f"/incidents/{incident_id}", "/clock", "/actions")
+        for path in (
+            "/alerts",
+            "/incidents",
+            f"/incidents/{incident_id}",
+            "/clock",
+            "/actions",
+            "/company",
+        )
     ]
     scenario = game.sim.engine.scenarios[SSH]
     secrets = [
@@ -324,11 +367,15 @@ def test_unknown_incident(game: Game) -> None:
     assert game.http.get("/admin/incidents/INC-9999/truth").status_code == 404
 
 
-def test_nothing_works_before_the_worker_has_started(client: TestClient) -> None:
-    response = client.post("/admin/incidents", json={})
+def test_nothing_works_before_the_worker_has_started(client: TestClient, worker: Worker) -> None:
+    sign_in(client, "early")
+    response = client.post("/game/incidents")
     assert response.status_code == 503 and "worker" in response.json()["detail"]
-    assert client.get("/clock").json()["worker_alive"] is False
-    assert client.get("/alerts").json() == []
+    clock = client.get("/clock").json()
+    assert (clock["worker_alive"], clock["ready"]) == (False, False)
+    worker.step()
+    clock = client.get("/clock").json()
+    assert (clock["worker_alive"], clock["ready"], clock["running"]) == (True, True, True)
     assert client.get("/health").json() == {"status": "ok"}
 
 
@@ -341,6 +388,46 @@ def test_closing_as_benign_true_positive(game: Game) -> None:
     ticket = game.incident(incident_id)["ticket"]
     assert ticket["classification"] == "benign_true_positive"
     assert ticket["closed_at"] is not None
+
+
+def test_review_is_only_there_while_closed(game: Game) -> None:
+    incident_id = game.start()
+    assert game.incident(incident_id)["review"] is None
+    game.act(incident_id, "close_false_positive")
+    review = game.incident(incident_id)["review"]
+    assert (review["verdict"], review["best"]) == ("wrong", "true_positive")
+    assert review["steps"][0]["why"]
+    assert game.http.post(f"/incidents/{incident_id}/open").json()["review"] is None
+
+
+def test_report_can_be_downloaded_once_closed(game: Game) -> None:
+    incident_id = game.start()
+    path = f"/incidents/{incident_id}/report"
+    assert game.http.get(path).status_code == 409
+    game.http.patch(f"/incidents/{incident_id}/ticket", json={"summary": "Somebody guessed"})
+    game.http.post(f"/incidents/{incident_id}/notes", json={"text": "From one address"})
+    game.act(incident_id, "close_true_positive")
+    response = game.http.get(path)
+    assert response.headers["content-type"].startswith("text/markdown")
+    assert f"{incident_id}-report.md" in response.headers["content-disposition"]
+    assert "Somebody guessed" in response.text and "From one address" in response.text
+    assert game.http.get("/incidents/INC-9999/report").status_code == 404
+
+
+def test_company_suffers_from_disruption_and_recovers(game: Game) -> None:
+    assert game.http.get("/company").json() == {"health": 100, "messages": []}
+    incident_id = game.start()
+    game.act(incident_id, "isolate_host", "srv-web-02")
+    game.wait(2)
+    company = game.http.get("/company").json()
+    assert company["health"] == 80
+    (message,) = company["messages"]
+    assert (message["incident_id"], message["sender"]) == (incident_id, "Web team")
+    assert "srv-web-02" in message["text"]
+    (entry,) = [e for e in game.incident(incident_id)["timeline"] if e["kind"] == "message"]
+    assert entry["sender"] == "Web team"
+    game.wait(24 * 60)
+    assert game.http.get("/company").json()["health"] == 100
 
 
 def test_closed_incident_must_be_reopened(game: Game) -> None:
@@ -425,8 +512,19 @@ def test_websocket_pushes_alerts_and_sla_events(game: Game) -> None:
         ]  # fmt: skip
 
 
+def test_websocket_pushes_messages(game: Game) -> None:
+    incident_id = game.start()
+    with game.http.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        game.act(incident_id, "isolate_host", "srv-web-02")
+        game.wait(1)
+        (message,) = [e for e in _receive(ws, 3) if e["type"] == "message.new"]
+        assert message["data"]["incident_id"] == incident_id
+        assert message["data"]["sender"] == "Web team"
+
+
 def test_changes_made_outside_the_api_are_picked_up(game: Game) -> None:
-    incident = game.sim.engine.start(SSH)  # what `sim start` does
+    incident = game.sim.engine.start(SSH)
     assert game.http.get("/incidents").json() == []
     game.worker.step()
     assert [i["id"] for i in game.http.get("/incidents").json()] == [incident.id]
@@ -506,7 +604,7 @@ def test_pivot(game: Game) -> None:
     assert game.http.get("/pivot/planet/mars").status_code == 422
 
 
-# ====================================================================== reference data, admin
+# ====================================================================== reference data, controls
 
 
 def test_reference_data(game: Game) -> None:
@@ -519,7 +617,8 @@ def test_reference_data(game: Game) -> None:
 
 
 def test_trigger(game: Game) -> None:
-    assert game.http.post("/admin/incidents", json={}).json() == {"incident_id": "INC-0001"}
+    assert game.http.post("/game/incidents").json() == {"incident_id": "INC-0001"}
+    assert game.http.post("/admin/incidents", json={}).status_code == 422
     unknown = game.http.post("/admin/incidents", json={"scenario_id": "nope"})
     assert unknown.status_code == 404
     assert {s["id"] for s in game.http.get("/admin/scenarios").json()} >= {SSH}
@@ -528,22 +627,37 @@ def test_trigger(game: Game) -> None:
 def test_clock_controls(game: Game) -> None:
     before = game.http.get("/clock").json()
     assert (before["running"], before["worker_alive"]) == (True, True)
-    paused = game.http.patch("/admin/clock", json={"running": False}).json()
+    paused = game.http.patch("/game/clock", json={"running": False}).json()
     assert (paused["running"], paused["worker_alive"]) == (False, True)
     game.real.sleep(5)
     game.worker.step()  # the worker must not restart a clock paused on purpose
     assert game.http.get("/clock").json()["now"] == before["now"]
-    resumed = game.http.patch("/admin/clock", json={"running": True, "time_scale": 10}).json()
+    resumed = game.http.patch("/game/clock", json={"running": True, "time_scale": 10}).json()
     assert (resumed["running"], resumed["time_scale"]) == (True, 10)
-    assert game.http.patch("/admin/clock", json={"time_scale": 0}).status_code == 422
-    assert game.http.patch("/admin/clock", json={"advance": "later"}).status_code == 422
+    for change in ({"time_scale": 0}, {"time_scale": 61}, {"advance": "later"}, {"advance": "2d"}):
+        assert game.http.patch("/game/clock", json=change).status_code == 422
+
+
+def test_number_of_open_incidents_is_limited(game: Game) -> None:
+    ids = [game.start() for _ in range(5)]
+    refused = game.http.post("/game/incidents")
+    assert refused.status_code == 409 and "close one" in refused.json()["detail"]
+    game.act(ids[0], "close_true_positive")
+    assert game.http.post("/game/incidents").status_code == 201
+
+
+def test_old_logs_are_dropped(game: Game) -> None:
+    for _ in range(9):
+        game.wait(24 * 60)
+    oldest = min(datetime.fromisoformat(d["@timestamp"]) for d in game.sink.docs)
+    assert timedelta(days=6) < game.sim.clock.now() - oldest < timedelta(days=8)
 
 
 def test_reset_starts_a_new_simulation(game: Game) -> None:
     incident_id = game.start()
     game.http.post(f"/incidents/{incident_id}/notes", json={"text": "old note"})
-    assert game.http.post("/admin/reset", json={"confirm": False}).status_code == 422
-    assert game.http.post("/admin/reset", json={"confirm": True}).status_code == 204
+    assert game.http.post("/game/reset", json={"confirm": False}).status_code == 422
+    assert game.http.post("/game/reset", json={"confirm": True}).status_code == 204
     assert game.http.get("/incidents").json() == []
     assert game.sink.docs == []
 
@@ -554,10 +668,10 @@ def test_reset_starts_a_new_simulation(game: Game) -> None:
     assert game.incident(incident_id)["ticket"]["notes"] == []  # ...with a blank ticket
 
 
-def test_stale_database_is_cleared_after_a_cli_reset(game: Game) -> None:
+def test_stale_database_is_cleared_when_redis_lost_the_game(game: Game) -> None:
     incident_id = game.start()
     game.http.post(f"/incidents/{incident_id}/notes", json={"text": "old note"})
-    game.sim.store.clear()  # what `sim reset` does: it doesn't know about the database
+    game.sim.store.clear()
     game.worker.step()
     assert game.http.get("/incidents").json() == []
 
@@ -590,9 +704,14 @@ def test_tables_of_an_older_version_get_new_columns(tmp_path: Path) -> None:
     create_tables(sessions)
     with sessions.begin() as session:
         session.execute(text("ALTER TABLE alerts DROP COLUMN source"))
-        session.execute(text("INSERT INTO simulation (id) VALUES ('kept')"))
+        session.execute(
+            text(
+                "INSERT INTO users (id, provider, subject, name, is_admin, created_at) "
+                "VALUES ('u1', 'github', '1', 'kept', 0, '2026-01-01')"
+            )
+        )
     create_tables(sessions)
     create_tables(sessions)  # nothing left to do
     with sessions() as session:
         assert session.execute(text("SELECT source FROM alerts")).all() == []
-        assert session.execute(text("SELECT id FROM simulation")).scalar() == "kept"
+        assert session.execute(text("SELECT name FROM users")).scalar() == "kept"

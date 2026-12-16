@@ -12,7 +12,8 @@ import {
   withoutFilter,
 } from "../lib/search";
 import { formatDate, formatTime } from "../lib/time";
-import { LogRow } from "./log-row";
+import { PageTitle } from "../shell/page-title";
+import { LogList, LogRow } from "./log-row";
 import { QueryHelp } from "./query-help";
 import { RangePicker } from "./range-picker";
 
@@ -69,7 +70,12 @@ export function LogsPage() {
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
-      <h1 className="sr-only">Log search</h1>
+      <div className="-mb-4">
+        <PageTitle title="Search">
+          Everything the company's machines logged. Search for words, or select a value in the
+          results to narrow them down.
+        </PageTitle>
+      </div>
       <form
         className="flex flex-wrap items-start gap-2"
         onSubmit={(event) => {
@@ -80,7 +86,7 @@ export function LogsPage() {
         <input
           type="search"
           aria-label="Query"
-          className="field min-w-64 grow basis-80 py-2 font-mono"
+          className="field min-w-64 grow basis-80 py-2"
           placeholder="Search all events"
           spellCheck={false}
           autoComplete="off"
@@ -98,7 +104,7 @@ export function LogsPage() {
           {state.filters.map((f) => (
             <li
               key={`${f.field}:${f.value}`}
-              className="flex max-w-full items-center rounded-md bg-raised"
+              className="flex max-w-full items-center rounded-lg bg-raised"
             >
               <span className="narrow truncate py-1 pl-3">
                 {f.exclude && <strong>not </strong>}
@@ -132,22 +138,22 @@ export function LogsPage() {
       </div>
 
       {search.error ? (
-        <p role="alert" className="rounded-lg border border-p1 px-4 py-3">
+        <p role="alert" className="rounded-lg border border-p1 bg-panel px-4 py-3">
           {search.error.message}
         </p>
       ) : (
         first && (
           <div className={search.isPlaceholderData ? "opacity-50" : ""}>
             {first.total === 0 ? (
-              <p className="rounded-lg border border-line px-4 py-6 text-muted">
+              <p className="card px-5 py-6">
                 No events match. Try a longer time range, or remove a filter.
               </p>
             ) : (
-              <ul aria-label="Events" className="divide-y divide-line border-y border-line">
+              <LogList label="Events">
                 {events?.map(({ key, doc }) => (
                   <LogRow key={key} doc={doc} onFilter={addFilter} />
                 ))}
-              </ul>
+              </LogList>
             )}
             {search.hasNextPage && (
               <button

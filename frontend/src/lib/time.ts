@@ -22,6 +22,14 @@ export function formatSpan(ms: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
+/** Seconds as "45 s", "12 min" or "2 h 5 min". */
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  const total = Math.round(seconds / 60);
+  const [h, m] = [Math.floor(total / 60), total % 60];
+  return [h && `${h} h`, m && `${m} min`].filter(Boolean).join(" ");
+}
+
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 
 /** All times in the console are simulated time, in UTC like the logs. */

@@ -21,8 +21,7 @@ COPY backend/app ./app
 COPY scenarios /srv/scenarios
 RUN uv sync --locked --no-dev
 
-# The database volume is mounted on /data and takes its ownership from here.
-RUN useradd --system --no-create-home soc && install -d -o soc /data
+RUN useradd --system --no-create-home soc
 USER soc
 
 EXPOSE 8000

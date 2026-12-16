@@ -4,6 +4,7 @@ import type { Host, User } from "../api/client";
 import { useAssets } from "../api/incidents";
 import { humanize } from "../lib/actions";
 import { departmentName, type EntityType, pivotPath } from "../lib/entities";
+import { PageTitle } from "../shell/page-title";
 
 const CRITICALITY = ["critical", "high", "medium", "low"];
 
@@ -32,7 +33,9 @@ export function AssetsPage() {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Assets of {assets.company.name}</h1>
+        <PageTitle title="Assets">
+          Every machine and account {assets.company.name} has. Select one to see its activity.
+        </PageTitle>
         <input
           type="search"
           aria-label="Find an asset"
@@ -119,9 +122,9 @@ function AssetTable({ title, columns, children }: AssetTableProps) {
         {title} <span className="font-normal text-muted tabular-nums">{children.length}</span>
       </h2>
       {children.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="narrow w-full text-left [&_td]:px-3 [&_td]:py-1.5 [&_th]:px-3 [&_th]:py-1.5 [&_tr>*:first-child]:pl-0">
-            <thead className="text-muted">
+        <div className="card overflow-x-auto">
+          <table className="w-full text-left [&_td]:px-4 [&_td]:py-2 [&_th]:px-4 [&_th]:py-2">
+            <thead className="bg-raised/60 text-sm text-muted">
               <tr>
                 {columns.map((column) => (
                   <th key={column} scope="col" className="font-normal">
@@ -130,7 +133,7 @@ function AssetTable({ title, columns, children }: AssetTableProps) {
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-line border-y border-line">{children}</tbody>
+            <tbody className="divide-y divide-line border-t border-line">{children}</tbody>
           </table>
         </div>
       )}

@@ -19,6 +19,7 @@ from app.logs.ecs import Doc, timestamp
 from app.logs.mapping import index_body
 
 DEFAULT_INDEX = "soc-logs"
+CHUNK_SIZE = 5000
 
 
 class EventSink(Protocol):
@@ -109,11 +110,21 @@ class OpenSearchSink:
     def delete_index(self) -> None:
         self.client.indices.delete(index=self.index, ignore_unavailable=True)
 
+    def delete_before(self, limit: datetime) -> None:
+        body = {"query": {"range": {"@timestamp": {"lt": timestamp(limit)}}}}
+        self.client.delete_by_query(index=self.index, body=body, params={"conflicts": "proceed"})
+
     def write(self, docs: Sequence[Doc]) -> int:
         if not docs:
             return 0
         self.ensure_index()
-        ok, _ = helpers.bulk(self.client, self._actions(docs), chunk_size=2000, refresh=True)
+        # Made searchable once, at the end: doing that for every chunk of a long history is slow.
+        in_one_go = len(docs) <= CHUNK_SIZE
+        ok, _ = helpers.bulk(
+            self.client, self._actions(docs), chunk_size=CHUNK_SIZE, refresh=in_one_go
+        )
+        if not in_one_go:
+            self.client.indices.refresh(index=self.index)
         return int(ok)
 
     def _actions(self, docs: Sequence[Doc]) -> Iterator[dict[str, Any]]:

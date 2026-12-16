@@ -12,7 +12,7 @@ export function Hints({ incident, from }: { incident: Incident; from: string }) 
   if (!canAsk && shown.length === 0) return null;
 
   return (
-    <section aria-labelledby="hints">
+    <section aria-labelledby="hints" className="card p-5">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div>
           <h2 id="hints" className="text-xl font-semibold">

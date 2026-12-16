@@ -3,8 +3,10 @@ import { useAlerts } from "../api/alerts";
 import type { Alert } from "../api/client";
 import { useSimNow } from "../api/clock";
 import { useOpenIncident } from "../api/incidents";
+import { StartIncident } from "../game/start-incident";
 import { toParams } from "../lib/search";
 import { formatDate, formatSpan, formatTime, MINUTE, slaAt } from "../lib/time";
+import { PageTitle } from "../shell/page-title";
 import { AlertEntities } from "./entities";
 import { SeverityBadge } from "./severity";
 
@@ -22,21 +24,25 @@ export function AlertsPage() {
     .sort((a, b) => Date.parse(b.raised_at) - Date.parse(a.raised_at));
 
   return (
-    <div className="grid gap-10">
-      <h1 className="sr-only">Alert queue</h1>
+    <div className="grid gap-8">
+      <div className="-mb-5">
+        <PageTitle title="Alerts">
+          Something looked suspicious. Open an alert to find out whether it is a real attack.
+        </PageTitle>
+      </div>
       <section aria-labelledby="waiting">
         <Heading id="waiting" title="Waiting" count={waiting.length} />
         {waiting.length ? (
-          <ul className="grid gap-2">
+          <ul className="grid gap-3">
             {waiting.map((a) => (
               <WaitingAlert key={a.id} alert={a} now={now} />
             ))}
           </ul>
         ) : (
-          <p className="rounded-lg border border-line px-4 py-6 text-muted">
-            Nothing is waiting for you. New alerts appear here by themselves. To start one now, open
-            the Simulation menu.
-          </p>
+          <div className="card grid justify-items-start gap-4 px-5 py-6">
+            <p>Nothing is waiting for you. New alerts appear here by themselves.</p>
+            <StartIncident />
+          </div>
         )}
       </section>
 
@@ -71,7 +77,7 @@ function Heading({ id, title, count }: { id: string; title: string; count: numbe
 
 const SLA_STYLES = {
   calm: { text: "text-ink", fuse: "bg-edge" },
-  warning: { text: "text-p2", fuse: "bg-p2" },
+  warning: { text: "text-p2-text", fuse: "bg-p2" },
   missed: { text: "text-p1", fuse: "bg-p1" },
 };
 
@@ -83,7 +89,7 @@ function WaitingAlert({ alert, now }: { alert: Alert; now: number }) {
   const sla = slaAt(alert, now);
   const style = SLA_STYLES[sla.level];
   return (
-    <li className="overflow-hidden rounded-lg bg-panel">
+    <li className="card overflow-hidden">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3 px-4 pt-4 pb-3.5">
         <SeverityBadge severity={alert.severity} />
         <div className="min-w-60 grow basis-0">
@@ -107,7 +113,13 @@ function WaitingAlert({ alert, now }: { alert: Alert; now: number }) {
             type="button"
             className="button-main"
             disabled={open.isPending}
-            onClick={() => open.mutate(alert.incident_id, { onSuccess: () => navigate(page) })}
+            onClick={() =>
+              // Not `onSuccess` of mutate: this alert may have left the list by then.
+              open.mutateAsync(alert.incident_id).then(
+                () => navigate(page),
+                () => {}, // shown below
+              )
+            }
           >
             Open incident
           </button>
@@ -130,7 +142,7 @@ function WaitingAlert({ alert, now }: { alert: Alert; now: number }) {
 
 function AlertList({ alerts }: { alerts: Alert[] }) {
   return (
-    <ul className="divide-y divide-line rounded-lg border border-line">
+    <ul className="card divide-y divide-line">
       {alerts.map((alert) => (
         <li key={alert.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
           <SeverityBadge severity={alert.severity} />

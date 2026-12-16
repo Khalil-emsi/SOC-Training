@@ -3,24 +3,26 @@
 @import "@fontsource/commit-mono/latin-400.css";
 
 /*
- * Halcyon = kingfisher: deep water, pale blue plumage, an orange breast.
+ * Halcyon = kingfisher: deep water at the top, a pale river below, an orange breast.
  * Warm colours mean urgency (severity, time running out) and nothing else.
  */
 @theme {
   --color-*: initial;
-  --color-water: #0f2a33;
-  --color-panel: #153741;
-  --color-raised: #1d4652;
-  --color-line: #2f5d6a;
-  --color-edge: #6b98a4;
-  --color-ink: #e8f1ef;
-  --color-muted: #a3bec3;
-  --color-plume: #7fd0e2;
+  --color-night: #0f2a33;
+  --color-water: #e9f1f2; /* the page */
+  --color-panel: #ffffff; /* cards */
+  --color-raised: #dbe9eb;
+  --color-line: #c9d9dc;
+  --color-edge: #708b93;
+  --color-ink: #14323c;
+  --color-muted: #4a666f;
+  --color-plume: #0a6880; /* links, the main button */
 
-  --color-p1: #ff7a68;
-  --color-p2: #ffa552;
-  --color-p3: #f0d27a;
-  --color-p4: #a3bec3;
+  --color-p1: #bf2c1a;
+  --color-p2: #f2913a;
+  --color-p2-text: #9c4600;
+  --color-p3: #f3d161;
+  --color-p4: #c6d6da;
 
   --font-sans: "Archivo Variable", system-ui, sans-serif;
   --font-mono: "Commit Mono", ui-monospace, monospace;
@@ -31,7 +33,7 @@
   html {
     background: var(--color-water);
     color: var(--color-ink);
-    color-scheme: dark;
+    color-scheme: light;
     scrollbar-color: var(--color-line) transparent;
   }
   :focus-visible {
@@ -53,19 +55,32 @@
   font-stretch: 118%;
 }
 
+/* The same names on a dark background, for the header. */
+@utility deep {
+  --color-raised: #1d4652;
+  --color-line: #2f5d6a;
+  --color-edge: #6b98a4;
+  --color-ink: #eef6f5;
+  --color-muted: #a9c4c9;
+  --color-plume: #7fd0e2;
+}
+
 @layer components {
+  .card {
+    @apply rounded-xl border border-line bg-panel;
+  }
   .button {
-    @apply rounded-md border border-edge px-3 py-1.5 font-medium whitespace-nowrap;
+    @apply rounded-lg border border-edge px-3 py-1.5 font-medium whitespace-nowrap;
     @apply hover:bg-raised disabled:opacity-50;
   }
   .button-main {
-    @apply rounded-md border border-plume bg-plume px-3 py-1.5 font-semibold whitespace-nowrap;
-    @apply text-water hover:border-ink hover:bg-ink disabled:opacity-50;
+    @apply rounded-lg border border-plume bg-plume px-3 py-1.5 font-semibold whitespace-nowrap;
+    @apply text-panel hover:border-night hover:bg-night disabled:opacity-50;
   }
   .field {
-    @apply rounded-md border border-edge bg-water px-3 py-1.5;
+    @apply rounded-lg border border-edge bg-panel px-3 py-1.5;
   }
   .link {
-    @apply text-plume underline decoration-line underline-offset-4 hover:decoration-plume;
+    @apply text-plume underline decoration-plume/30 underline-offset-4 hover:decoration-plume;
   }
 }

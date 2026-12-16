@@ -5,7 +5,9 @@ description = "Training simulator for SOC analysts: random incidents, real respo
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.168.0",
+    "httpx>=0.29.0",
     "opensearch-py>=3.2.0",
+    "psycopg[binary]>=3.2",
     "pydantic>=2.9",
     "pydantic-settings>=2.16.4",
     "pyyaml>=6.0",
@@ -22,7 +24,6 @@ sim = "app.cli:main"
 [dependency-groups]
 dev = [
     "fakeredis[lua]>=2.41.0",
-    "httpx>=0.29.0",
     "mypy>=1.13",
     "pre-commit>=4.0",
     "pytest>=8.3",

@@ -21,7 +21,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.engine.actions import ACTIONS, DEFAULT_TARGET_VARS, parse_action_key
+from app.engine.actions import ACTIONS, DEFAULT_TARGET_VARS, ActionName, parse_action_key
 from app.engine.units import Duration, EventsPerSecond
 
 VAR_PATTERN = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
@@ -40,6 +40,15 @@ MitreId = Annotated[str, StringConstraints(pattern=r"^T\d{4}(\.\d{3})?$")]
 class Category(StrEnum):
     TRUE_POSITIVE = "true_positive"
     FALSE_POSITIVE = "false_positive"
+
+
+class Classification(StrEnum):
+    TRUE_POSITIVE = "true_positive"
+    """A real attack."""
+    BENIGN_TRUE_POSITIVE = "benign_true_positive"
+    """The alert was right about what happened, but it was legitimate."""
+    FALSE_POSITIVE = "false_positive"
+    """The alert was wrong."""
 
 
 class Severity(StrEnum):
@@ -115,6 +124,13 @@ class Delayed(_Model):
     """Cancelled if every hidden variable here has this value when the delay expires."""
 
 
+class Message(_Model):
+    """Something a colleague writes to the analyst. Visible at once, so no spoilers."""
+
+    sender: str
+    text: str
+
+
 class ActionRule(_Model):
     when: dict[str, HiddenValue] = {}
     """Rule only applies if every hidden variable here currently has this value."""
@@ -124,6 +140,8 @@ class ActionRule(_Model):
     score: int = 0
     business_impact: int = Field(default=0, ge=0, le=100)
     feedback: str | None = None
+    message: Message | None = None
+    """Sent when the rule applies. Omitted = a standard complaint if ``business_impact``."""
     sets: dict[str, HiddenValue] = {}
     reveals: list[str] = []
     delayed: Delayed | None = None
@@ -135,15 +153,9 @@ class ActionRule(_Model):
         return self
 
 
-class State(_Model):
-    description: str
-    emits: list[Emit] = []
-    alert: AlertSpec | None = None
-    sets: dict[str, HiddenValue] = {}
-    damage: int = Field(default=0, ge=0, le=100)
-    """How far the attacker has got once this state is reached (0-100)."""
-    escalate_after: Duration | None = None
-    next: str | None = None
+class _Reacting(_Model):
+    """A stage that reacts to analyst actions."""
+
     actions: dict[str, list[ActionRule]] = {}
 
     @field_validator("actions", mode="before")
@@ -165,6 +177,17 @@ class State(_Model):
                 raise ValueError(f"compound action {key!r} cannot set a single 'target'")
         return value
 
+
+class State(_Reacting):
+    description: str
+    emits: list[Emit] = []
+    alert: AlertSpec | None = None
+    sets: dict[str, HiddenValue] = {}
+    damage: int = Field(default=0, ge=0, le=100)
+    """How far the attacker has got once this state is reached (0-100)."""
+    escalate_after: Duration | None = None
+    next: str | None = None
+
     @model_validator(mode="after")
     def _escalation_pairs(self) -> Self:
         if (self.escalate_after is None) != (self.next is None):
@@ -172,9 +195,48 @@ class State(_Model):
         return self
 
 
-class TerminalState(_Model):
+AFTER_THE_END = frozenset(
+    {Effect.NO_EFFECT, Effect.REVEALS, Effect.EVIDENCE_LOST, Effect.BUSINESS_OUTAGE}
+)
+"""Effects that make sense once the attack is over: none of them moves the attacker."""
+
+
+class TerminalState(_Reacting):
+    """``actions`` are for cleaning up afterwards, such as removing what the attacker left."""
+
     outcome: Outcome
     damage: int = Field(default=0, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _only_cleans_up(self) -> Self:
+        for key, rules in self.actions.items():
+            for rule in rules:
+                if rule.effect not in AFTER_THE_END or rule.delayed:
+                    raise ValueError(f"action {key!r}: the attack is over, nothing moves it")
+        return self
+
+
+class Answer(_Model):
+    """How the incident should be closed. Shown once the analyst has closed it."""
+
+    classification: Classification
+    also_accept: list[Classification] = []
+    """Less precise, but not a mistake."""
+    why: str
+
+
+class PlaybookStep(_Model):
+    """One step of a good response."""
+
+    do: str
+    why: str
+    action: str | None = None
+    """The response action that does it, or several joined with ``+``. Investigation steps
+    have none: the engine can't tell whether they were done."""
+    target: str | None = None
+    """What ``action`` must be aimed at. Omitted = inferred from conventional assets."""
+    if_reached: str | None = None
+    """Only needed if the attack got to this state."""
 
 
 class Scenario(_Model):
@@ -191,8 +253,9 @@ class Scenario(_Model):
     terminal_states: dict[str, TerminalState]
     hints: list[str] = []
     """Where to look next, for an analyst who is stuck. Shown one at a time, on request."""
-    playbook: list[str] = []
-    """Reference action sequence, shown in the debrief (M5)."""
+    answer: Answer
+    playbook: list[PlaybookStep] = []
+    """What a good response looks like, shown once the incident is closed."""
 
     @field_validator("start_window")
     @classmethod
@@ -218,6 +281,31 @@ class Scenario(_Model):
         for number, hint in enumerate(self.hints, 1):
             errors += _unknown_vars("hints", {str(number): hint}, known_vars)
 
+        for classification in (self.answer.classification, *self.answer.also_accept):
+            says_attack = classification is Classification.TRUE_POSITIVE
+            if says_attack != (self.category is Category.TRUE_POSITIVE):
+                errors.append(f"answer: {classification} doesn't fit category {self.category}")
+        errors += _unknown_vars("answer", {"why": self.answer.why}, known_vars)
+
+        for number, step in enumerate(self.playbook, 1):
+            where = f"playbook step {number}"
+            texts = {"do": step.do, "why": step.why, "target": step.target or ""}
+            errors += _unknown_vars(where, texts, known_vars)
+            if step.if_reached is not None and step.if_reached not in names:
+                errors.append(f"{where}: if_reached {step.if_reached!r} is not a state")
+            if step.action is None:
+                if step.target is not None:
+                    errors.append(f"{where}: 'target' needs an 'action'")
+                continue
+            try:
+                actions = parse_action_key(step.action)
+            except ValueError as exc:
+                errors.append(f"{where}: {exc}")
+                continue
+            if step.target is None:
+                for action in actions:
+                    errors += _missing_default_target(where, action, set(self.assets))
+
         for sname, state in self.states.items():
             where = f"state {sname!r}"
             if state.next is not None and state.next not in names:
@@ -229,8 +317,6 @@ class Scenario(_Model):
             for key, rules in state.actions.items():
                 for rule in rules:
                     rwhere = f"{where} action {key!r}"
-                    if rule.target:
-                        errors += _unknown_vars(rwhere, {"target": rule.target}, known_vars)
                     if rule.effect in (Effect.CONTAINED, Effect.ATTACKER_ROTATES_IP):
                         uses_contained = True
                     if rule.effect is Effect.ESCALATES_IMMEDIATELY and state.next is None:
@@ -244,24 +330,32 @@ class Scenario(_Model):
                             f"{rwhere}: delayed state "
                             f"{rule.delayed.trigger_scenario_state!r} is not a state"
                         )
-                    if rule.target is None and "+" not in key:
-                        errors += _missing_default_target(rwhere, key, set(self.assets))
 
+        rules_at = [
+            (f"{kind} {name!r} action {key!r}", key, rule)
+            for kind, stages in (("state", self.states), ("terminal state", self.terminal_states))
+            for name, stage in stages.items()
+            for key, rules in stage.actions.items()
+            for rule in rules
+        ]
         set_keys = set(ENGINE_HIDDEN_VARS)
         for state in self.states.values():
             set_keys |= set(state.sets)
-            for rules in state.actions.values():
-                for rule in rules:
-                    set_keys |= set(rule.sets)
-        for sname, state in self.states.items():
-            for key, rules in state.actions.items():
-                for rule in rules:
-                    conditions = set(rule.when) | set(rule.delayed.unless if rule.delayed else {})
-                    errors += [
-                        f"state {sname!r} action {key!r}: condition on hidden variable "
-                        f"{var!r}, which nothing sets"
-                        for var in sorted(conditions - set_keys)
-                    ]
+        for _, _, rule in rules_at:
+            set_keys |= set(rule.sets)
+        for where, key, rule in rules_at:
+            texts = {
+                "target": rule.target or "",
+                "message": rule.message.text if rule.message else "",
+            }
+            errors += _unknown_vars(where, texts, known_vars)
+            if rule.target is None and "+" not in key:
+                errors += _missing_default_target(where, key, set(self.assets))
+            conditions = set(rule.when) | set(rule.delayed.unless if rule.delayed else {})
+            errors += [
+                f"{where}: condition on hidden variable {var!r}, which nothing sets"
+                for var in sorted(conditions - set_keys)
+            ]
 
         if uses_contained and "contained" not in self.terminal_states:
             errors.append(
@@ -287,6 +381,11 @@ class Scenario(_Model):
         if ips:
             values["attacker_ip"] = ips[min(attacker_ip_index, len(ips) - 1)]
         return values
+
+    def default_target(self, action: ActionName, attacker_ip_index: int = 0) -> str | None:
+        """What an action should be aimed at unless a rule says otherwise. ``None`` = anything."""
+        var = DEFAULT_TARGET_VARS.get(ACTIONS[action].target_type)
+        return None if var is None else self.variables(attacker_ip_index).get(var)
 
     def resolve(self, text: str, attacker_ip_index: int = 0) -> str:
         values = self.variables(attacker_ip_index)

@@ -10,12 +10,17 @@ function useChange<T, R>(mutationFn: (variables: T) => Promise<R>) {
   const client = useQueryClient();
   return useMutation({
     mutationFn,
-    // Returned so that the mutation stays pending until the page shows the result.
-    onSettled: () =>
-      Promise.all([
+    onSettled: () => {
+      // Closing one can raise the player's level.
+      client.invalidateQueries({ queryKey: ["me"] });
+      client.invalidateQueries({ queryKey: ["progress"] });
+      // Returned so that the mutation stays pending until the page shows the result.
+      return Promise.all([
         client.invalidateQueries({ queryKey: ["incident"] }),
         client.invalidateQueries({ queryKey: ["alerts"] }),
-      ]),
+        client.invalidateQueries({ queryKey: ["company"] }),
+      ]);
+    },
   });
 }
 

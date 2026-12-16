@@ -26,6 +26,17 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 18
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +60,11 @@ jobs:
         run: uv run pytest --cov=app --cov-report=term-missing
         env:
           SOC_TEST_OPENSEARCH_URL: http://localhost:9200
+
+      - name: API tests on PostgreSQL
+        run: uv run pytest tests/test_api.py tests/test_players.py
+        env:
+          SOC_TEST_DATABASE_URL: postgresql+psycopg://postgres:test@localhost:5432/postgres
 
   frontend:
     runs-on: ubuntu-latest

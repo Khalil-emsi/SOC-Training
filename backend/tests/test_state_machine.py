@@ -9,12 +9,11 @@ import pytest
 from app.engine.clock import ManualClock
 from app.engine.incident import (
     AnalystStatus,
-    Classification,
     IncidentStatus,
     TimelineKind,
 )
-from app.engine.schema import Effect, Outcome, Scenario
-from app.engine.state_machine import Engine, EngineError
+from app.engine.schema import Classification, Effect, Outcome, Scenario
+from app.engine.state_machine import RESURFACE_RULE, Engine, EngineError
 from tests.conftest import T0, EngineFactory, minimal_scenario, with_actions
 
 
@@ -93,7 +92,7 @@ def test_contained_ends_incident(make_engine: EngineFactory, clock: ManualClock)
     assert record.effect is Effect.CONTAINED
     assert inc.status is IncidentStatus.ENDED
     assert inc.outcome is Outcome.SUCCESS
-    assert inc.contained_at == T0 + timedelta(minutes=2)
+    assert inc.stopped_at == T0 + timedelta(minutes=2)
     assert inc.score == 3
     _advance(engine, clock, 60)  # no more escalation after containment
     assert engine.get(inc.id).current_state == "contained"
@@ -394,6 +393,84 @@ def test_false_positive_close_lets_attack_continue(
     _advance(engine, clock, 30)
     inc = engine.get(inc.id)
     assert inc.outcome is Outcome.BREACH  # it kept going behind the analyst's back
+
+
+def _endless_scenario() -> Scenario:
+    """One stage that only raises an alert when it starts."""
+    data = minimal_scenario()
+    del data["states"]["a"]["escalate_after"], data["states"]["a"]["next"]
+    data["states"]["a"]["actions"] = {"disable_account": {"effect": "contained"}}
+    return Scenario.model_validate(data)
+
+
+@pytest.mark.parametrize("closing", ["close_false_positive", "close_true_positive"])
+def test_closed_attack_resurfaces_with_a_higher_severity(
+    make_engine: EngineFactory, clock: ManualClock, closing: str
+) -> None:
+    engine = _engine(make_engine, _endless_scenario())
+    inc = engine.start("test-scenario")
+    engine.act(inc.id, closing, note="looks benign")
+    _advance(engine, clock, 44)
+    assert len(engine.get(inc.id).alerts) == 1
+    _advance(engine, clock, 1)
+    first, again = engine.get(inc.id).alerts
+    assert (first.severity, again.severity) == ("P3", "P2")
+    assert again.rule == RESURFACE_RULE
+    assert again.target == first.target == "srv-web-02"
+    assert again.at == T0 + timedelta(minutes=45)
+    _advance(engine, clock, 600)
+    assert len(engine.get(inc.id).alerts) == 2  # once is enough
+
+    engine.open(inc.id)
+    engine.act(inc.id, closing, note="still looks benign")
+    _advance(engine, clock, 45)
+    assert engine.get(inc.id).alerts[-1].severity == "P1"
+
+
+def test_no_resurfacing_without_need(make_engine: EngineFactory, clock: ManualClock) -> None:
+    def alerts_after(scenario: Scenario, *actions: str, reopen: bool = False) -> int:
+        engine = _engine(make_engine, scenario)
+        inc = engine.start(scenario.id)
+        for action in actions:
+            engine.act(inc.id, action, "deploy" if action == "disable_account" else None, "why")
+        if reopen:
+            engine.open(inc.id)
+        _advance(engine, clock, 120)
+        return len(engine.get(inc.id).alerts)
+
+    endless = _endless_scenario()
+    assert alerts_after(endless, "disable_account", "close_true_positive") == 1  # stopped
+    assert alerts_after(endless, "close_false_positive", reopen=True) == 1  # being handled
+    harmless = minimal_scenario(
+        category="false_positive",
+        answer={"classification": "false_positive", "why": "Nothing happened."},
+    )
+    assert alerts_after(Scenario.model_validate(harmless), "close_false_positive") == 1
+    alerting = minimal_scenario()
+    alerting["states"]["b"]["alert"] = {"rule": "B", "severity": "P1", "user": "deploy"}
+    assert alerts_after(Scenario.model_validate(alerting), "close_false_positive") == 2  # its own
+
+
+def test_colleagues_complain_about_disruption(make_engine: EngineFactory) -> None:
+    sc = with_actions(
+        "a",
+        {
+            "block_ip": {
+                "business_impact": 5,
+                "message": {"sender": "Web team", "text": "{target_host} can't be reached"},
+            }
+        },
+    )
+    engine = _engine(make_engine, sc)
+    inc = engine.start(sc.id)
+    engine.act(inc.id, "block_ip", "192.0.2.1", "noisy")
+    engine.act(inc.id, "disable_account", "a.okafor", "the CEO?")  # no rule: a standard complaint
+    engine.act(inc.id, "kill_sessions", "r.costa", "nobody minds")
+    messages = [e for e in engine.get(inc.id).visible_timeline() if e.kind is TimelineKind.MESSAGE]
+    assert [(m.sender, m.message) for m in messages] == [
+        ("Web team", "srv-web-02 can't be reached"),
+        ("IT manager", "Amara Okafor (a.okafor) suddenly can't log in. Was that you?"),
+    ]
 
 
 def test_benign_true_positive_uses_its_own_rule_first(make_engine: EngineFactory) -> None:

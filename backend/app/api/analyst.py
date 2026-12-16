@@ -5,10 +5,10 @@ from __future__ import annotations
 from ipaddress import ip_address
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import select
 
-from app.api.deps import Db, Sim, get_incident
+from app.api.deps import AllGames, CurrentGame, Db, Sim, get_incident
 from app.api.schemas import (
     ActionIn,
     ActionOut,
@@ -16,11 +16,13 @@ from app.api.schemas import (
     AlertOut,
     AssetsOut,
     ClockOut,
+    CompanyOut,
     EntityOut,
     EntityType,
     HintsOut,
     IncidentDetail,
     IncidentSummary,
+    MessageOut,
     NoteIn,
     NoteOut,
     TicketIn,
@@ -28,23 +30,34 @@ from app.api.schemas import (
     TimelineOut,
 )
 from app.assets.inventory import Inventory, is_ip
+from app.db import projection
 from app.db.models import AlertRow, AlertStatus, IncidentRow, NoteRow
 from app.engine.actions import ACTIONS, ActionName, TargetType
-from app.engine.incident import AnalystStatus, Incident
+from app.engine.incident import AnalystStatus, Incident, TimelineKind
+from app.engine.report import render_report
+from app.engine.review import review
 from app.engine.schema import Severity
+from app.presence import Presence
 from app.simulation import Simulation
 
 router = APIRouter(tags=["analyst"])
+
+MAX_MESSAGES = 20
 
 
 @router.get("/alerts")
 def list_alerts(
     session: Db,
+    game: CurrentGame,
     status: Annotated[list[AlertStatus] | None, Query()] = None,
     severity: Annotated[list[Severity] | None, Query()] = None,
 ) -> list[AlertOut]:
     """The alert queue: most severe first, then the one whose SLA runs out first."""
-    query = select(AlertRow).order_by(AlertRow.severity, AlertRow.sla_due_at, AlertRow.id)
+    query = (
+        select(AlertRow)
+        .where(AlertRow.game_id == game.id)
+        .order_by(AlertRow.severity, AlertRow.sla_due_at, AlertRow.id)
+    )
     if status:
         query = query.where(AlertRow.status.in_(status))
     if severity:
@@ -54,10 +67,16 @@ def list_alerts(
 
 @router.get("/incidents")
 def list_incidents(
-    session: Db, status: Annotated[list[AnalystStatus] | None, Query()] = None
+    session: Db,
+    game: CurrentGame,
+    status: Annotated[list[AnalystStatus] | None, Query()] = None,
 ) -> list[IncidentSummary]:
     """Incidents, newest first."""
-    query = select(IncidentRow).order_by(IncidentRow.detected_at.desc(), IncidentRow.id.desc())
+    query = (
+        select(IncidentRow)
+        .where(IncidentRow.game_id == game.id)
+        .order_by(IncidentRow.detected_at.desc(), IncidentRow.id.desc())
+    )
     if status:
         query = query.where(IncidentRow.status.in_(status))
     return [IncidentSummary.model_validate(row) for row in session.scalars(query)]
@@ -65,8 +84,42 @@ def list_incidents(
 
 @router.get("/incidents/{incident_id}")
 def read_incident(incident_id: str, session: Db, sim: Sim) -> IncidentDetail:
-    """One incident with its alerts, actions, ticket and timeline. Doesn't open it."""
-    return _detail(sim, get_incident(incident_id, session))
+    """One incident with its alerts, actions, ticket and timeline. Doesn't open it.
+
+    Once it is closed, ``review`` says what was right, what wasn't, and why.
+    """
+    return _detail(sim, get_incident(incident_id, sim.game, session))
+
+
+@router.get("/incidents/{incident_id}/report", response_class=Response)
+def download_report(incident_id: str, session: Db, sim: Sim) -> Response:
+    """The after-action report of a closed incident, as a Markdown file."""
+    row = get_incident(incident_id, sim.game, session)
+    incident = sim.engine.get(incident_id)
+    result = review(incident, sim.engine.scenarios[incident.scenario_id])
+    if result is None:
+        raise HTTPException(409, "the report is ready once the incident is closed")
+    notes = [(note.at, note.text) for note in row.ticket.notes]
+    return Response(
+        render_report(incident, result, row.ticket.summary, notes),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{incident_id}-report.md"'},
+    )
+
+
+@router.get("/company")
+def read_company(session: Db, sim: Sim) -> CompanyOut:
+    """How the company is doing under the analyst's decisions."""
+    messages = [
+        MessageOut(incident_id=row.id, at=e.at, sender=e.sender or "", text=e.message)
+        for row in session.scalars(select(IncidentRow).where(IncidentRow.game_id == sim.game.id))
+        for e in sim.engine.get(row.id).visible_timeline()
+        if e.kind is TimelineKind.MESSAGE
+    ]
+    return CompanyOut(
+        health=projection.business_health(session, sim.game.id, sim.clock.now()),
+        messages=sorted(messages, key=lambda m: m.at, reverse=True)[:MAX_MESSAGES],
+    )
 
 
 @router.post("/incidents/{incident_id}/open")
@@ -76,10 +129,10 @@ def open_incident(incident_id: str, sim: Sim) -> IncidentDetail:
     Reopens it if it was closed.
     """
     with sim.sessions() as session:
-        get_incident(incident_id, session)
+        get_incident(incident_id, sim.game, session)
     sim.open_incident(incident_id)
     with sim.sessions() as session:
-        return _detail(sim, get_incident(incident_id, session))
+        return _detail(sim, get_incident(incident_id, sim.game, session))
 
 
 @router.post("/incidents/{incident_id}/actions", status_code=201)
@@ -89,7 +142,7 @@ def take_action(incident_id: str, body: ActionIn, sim: Sim) -> ActionOut:
     The response says whether the action is done, never whether it helped: check the logs.
     """
     with sim.sessions() as session:
-        if get_incident(incident_id, session).status is AnalystStatus.CLOSED:
+        if get_incident(incident_id, sim.game, session).status is AnalystStatus.CLOSED:
             raise HTTPException(409, "the incident is closed: reopen it to take action")
     target = check_target(sim.engine.inventory, body.action, body.target)
     record = sim.act(incident_id, body.action, target, body.note)
@@ -100,7 +153,7 @@ def take_action(incident_id: str, body: ActionIn, sim: Sim) -> ActionOut:
 def show_hint(incident_id: str, sim: Sim) -> HintsOut:
     """Show the next hint. Costs no points."""
     with sim.sessions() as session:
-        if get_incident(incident_id, session).status is AnalystStatus.CLOSED:
+        if get_incident(incident_id, sim.game, session).status is AnalystStatus.CLOSED:
             raise HTTPException(409, "the incident is closed: reopen it to get hints")
     sim.hint(incident_id)
     return _hints(sim, sim.engine.get(incident_id))
@@ -109,17 +162,17 @@ def show_hint(incident_id: str, sim: Sim) -> HintsOut:
 @router.post("/incidents/{incident_id}/notes", status_code=201)
 def add_note(incident_id: str, body: NoteIn, session: Db, sim: Sim) -> NoteOut:
     """Add an investigation note to the incident's ticket."""
-    row = get_incident(incident_id, session)
-    note = NoteRow(at=sim.clock.now(), author=sim.settings.analyst_name, text=body.text)
+    row = get_incident(incident_id, sim.game, session)
+    note = NoteRow(at=sim.clock.now(), author=sim.game.analyst, text=body.text)
     row.ticket.notes.append(note)
     session.flush()
     return NoteOut.model_validate(note)
 
 
 @router.patch("/incidents/{incident_id}/ticket")
-def update_ticket(incident_id: str, body: TicketIn, session: Db) -> TicketOut:
+def update_ticket(incident_id: str, body: TicketIn, session: Db, sim: Sim) -> TicketOut:
     """Edit the ticket summary. Classification is set by the closing action."""
-    row = get_incident(incident_id, session)
+    row = get_incident(incident_id, sim.game, session)
     row.ticket.summary = body.summary
     return TicketOut.model_validate(row.ticket)
 
@@ -144,22 +197,23 @@ def read_assets(sim: Sim) -> AssetsOut:
 
 
 @router.get("/clock")
-def read_clock(sim: Sim) -> ClockOut:
+def read_clock(sim: Sim, games: AllGames) -> ClockOut:
     """Simulated time. SLA countdowns run on it, ``time_scale`` times faster than real time."""
-    return clock_out(sim)
+    return clock_out(sim, games.presence)
 
 
 # ====================================================================== helpers
 
 
-def clock_out(sim: Simulation) -> ClockOut:
+def clock_out(sim: Simulation, presence: Presence) -> ClockOut:
     state = sim.clock.state()
-    alive = sim.clock.alive()
+    alive = presence.worker_alive()
     return ClockOut(
         now=sim.clock.now(),
         time_scale=state.time_scale if state else sim.settings.time_scale,
-        running=state is not None and state.running and alive,
+        running=bool(state and state.running and alive and presence.is_playing(sim.game.id)),
         worker_alive=alive,
+        ready=sim.is_ready(),
     )
 
 
@@ -224,4 +278,5 @@ def _detail(sim: Simulation, row: IncidentRow) -> IncidentDetail:
         findings=incident.revealed,
         hints=_hints(sim, incident),
         timeline=[TimelineOut.model_validate(e) for e in incident.visible_timeline()],
+        review=review(incident, sim.engine.scenarios[incident.scenario_id]),
     )

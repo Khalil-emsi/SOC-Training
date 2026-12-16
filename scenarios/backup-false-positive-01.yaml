@@ -53,23 +53,32 @@ states:
         target: "{target_host}"
         effect: business_outage
         business_impact: 25
+        message:
+          sender: "IT manager"
+          text: "Tonight's backup stopped halfway: {target_host} is off the network. Was that your team?"
         score: -3
-        feedback: "Backup interrupted: tonight there is no offsite copy of production data."
+        feedback: "This interrupted the backup: there is no copy of tonight's data outside the company."
       block_ip:
         target: "{destination_ip}"
         effect: business_outage
         business_impact: 15
+        message:
+          sender: "IT manager"
+          text: "The backups can't reach our provider at {destination_ip} any more. Did somebody block it?"
         score: -2
-        feedback: "You blocked the backup provider. Replication fails until the rule is removed."
+        feedback: "This is the company's own backup provider. Backups fail until the block is removed."
       disable_account:
         target: "{service_user}"
         effect: business_outage
         business_impact: 15
+        message:
+          sender: "IT manager"
+          text: "All our backup jobs fail: the {service_user} account is locked. Was that your team?"
         score: -2
         feedback: "Disabling svc_backup stopped every backup job, not just this one."
       escalate_l2:
         score: -1
-        feedback: "L2 would confirm it is the scheduled backup. Checking schedule and destination is L1 work."
+        feedback: "Not needed here: Assets and the logs were enough to see that it was the backup."
 
   completed:
     description: "Backup replication finished normally"
@@ -87,8 +96,21 @@ hints:
   - "Is this new, or does it happen regularly? Open the page of the destination for the last 24 hours and look for an earlier transfer like this one."
   - "An alert can be right about what happened, and the activity can still be harmless. Read the three choices under Close, and pick the one your evidence supports."
 
+answer:
+  classification: benign_true_positive
+  also_accept: [false_positive]
+  why: "The alert was right: a lot of data did leave the company. But it was the nightly backup. {target_host} is the backup server, the {service_user} account started its usual job, and the data went to the company's own backup provider."
+
 playbook:
-  - "Identify the source host and account: srv-backup-01 running as svc_backup."
-  - "Check the destination: 198.51.100.20 resolves to the known offsite backup provider."
-  - "Check timing and volume against the baseline: the job runs nightly at 02:00, ~20-40 GB."
-  - "No containment needed: close as benign true positive, noting the evidence that it is the backup."
+  - do: "Look up the machine that sends the data."
+    why: "{target_host} is the backup server. Sending a lot of data is its job."
+  - do: "Look up where the data goes."
+    why: "{destination_ip} is listed under Assets as the company's offsite backup provider. Stolen data would go to an address nobody knows."
+  - do: "Find out what started the transfer."
+    why: "The logs show the scheduled backup command, run by {service_user}, just before the alert. That is the account made for this."
+  - do: "Compare it with an earlier night."
+    why: "The same transfer, about as large, happened before. An attack would look different from the routine."
+  - do: "Leave the machine, the account and the address alone."
+    why: "Blocking any of them stops the backup, and the company has no copy of that night's data."
+  - do: "Close the incident as a benign true positive."
+    why: "It means the alert was right about what happened, but the activity is allowed. A false positive would mean that it never happened."

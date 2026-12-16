@@ -4,6 +4,147 @@
  */
 
 export interface paths {
+    "/auth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sign In Options
+         * @description The ways to sign in here.
+         */
+        get: operations["sign_in_options_auth_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/local": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign In Locally
+         * @description Play under any name, without a password. Only on your own computer.
+         */
+        post: operations["sign_in_locally_auth_local_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign Out */
+        post: operations["sign_out_auth_sign_out_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/{provider}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Start Signing In
+         * @description Send the browser to GitHub or Google.
+         */
+        get: operations["start_signing_in_auth__provider__start_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/{provider}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finish Signing In
+         * @description Where GitHub or Google sends the browser back to.
+         */
+        get: operations["finish_signing_in_auth__provider__callback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Player
+         * @description Who is signed in, and their level.
+         */
+        get: operations["read_player_me_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Account
+         * @description Delete the account, its game and its results, for good.
+         */
+        delete: operations["delete_account_me_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Progress
+         * @description The player's results, newest first, and what they add up to.
+         */
+        get: operations["read_progress_me_progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/alerts": {
         parameters: {
             query?: never;
@@ -54,8 +195,50 @@ export interface paths {
         /**
          * Read Incident
          * @description One incident with its alerts, actions, ticket and timeline. Doesn't open it.
+         *
+         *     Once it is closed, ``review`` says what was right, what wasn't, and why.
          */
         get: operations["read_incident_incidents__incident_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/incidents/{incident_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Report
+         * @description The after-action report of a closed incident, as a Markdown file.
+         */
+        get: operations["download_report_incidents__incident_id__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/company": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Company
+         * @description How the company is doing under the analyst's decisions.
+         */
+        get: operations["read_company_company_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -271,6 +454,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/game/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Incident
+         * @description Start a random incident now.
+         */
+        post: operations["start_incident_game_incidents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/game/clock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Clock
+         * @description Pause or resume time, change its speed, or jump forward.
+         */
+        patch: operations["update_clock_game_clock_patch"];
+        trace?: never;
+    };
+    "/game/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset
+         * @description Delete every incident, ticket and log, and start over. Results are kept.
+         */
+        post: operations["reset_game_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/scenarios": {
         parameters: {
             query?: never;
@@ -280,7 +523,7 @@ export interface paths {
         };
         /**
          * List Scenarios
-         * @description Loaded scenarios (spoilers).
+         * @description Loaded scenarios.
          */
         get: operations["list_scenarios_admin_scenarios_get"];
         put?: never;
@@ -301,10 +544,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Trigger Incident
-         * @description Start an incident now.
+         * Start Chosen Incident
+         * @description Start an incident of your choice now.
          */
-        post: operations["trigger_incident_admin_incidents_post"];
+        post: operations["start_chosen_incident_admin_incidents_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -320,51 +563,11 @@ export interface paths {
         };
         /**
          * Read Truth
-         * @description The hidden ground truth of an incident (spoilers).
+         * @description The hidden ground truth of an incident.
          */
         get: operations["read_truth_admin_incidents__incident_id__truth_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/clock": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Update Clock
-         * @description Pause or resume time, change its speed, or jump forward.
-         */
-        patch: operations["update_clock_admin_clock_patch"];
-        trace?: never;
-    };
-    "/admin/reset": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reset
-         * @description Delete every incident, ticket and log, and start over.
-         */
-        post: operations["reset_admin_reset_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -431,10 +634,15 @@ export interface components {
             duration_seconds: number;
         };
         /**
+         * ActionVerdict
+         * @enum {string}
+         */
+        ActionVerdict: "good" | "no_help" | "bad";
+        /**
          * Actor
          * @enum {string}
          */
-        Actor: "attacker" | "analyst" | "system";
+        Actor: "attacker" | "analyst" | "system" | "company";
         /** AlertOut */
         AlertOut: {
             /** Id */
@@ -487,6 +695,12 @@ export interface components {
             /** Known External */
             known_external: components["schemas"]["ExternalService"][];
         };
+        /**
+         * AttackResult
+         * @description Where the attack stood when the incident was closed.
+         * @enum {string}
+         */
+        AttackResult: "stopped" | "paused" | "active" | "breach";
         /** BucketOut */
         BucketOut: {
             /** Key */
@@ -529,6 +743,8 @@ export interface components {
             running: boolean;
             /** Worker Alive */
             worker_alive: boolean;
+            /** Ready */
+            ready: boolean;
         };
         /** Company */
         Company: {
@@ -543,6 +759,13 @@ export interface components {
             country: string;
             /** Timezone */
             timezone: string;
+        };
+        /** CompanyOut */
+        CompanyOut: {
+            /** Health */
+            health: number;
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
         };
         /**
          * Criticality
@@ -575,6 +798,11 @@ export interface components {
             /** Purpose */
             purpose: string;
         };
+        /**
+         * Grade
+         * @enum {string}
+         */
+        Grade: "A" | "B" | "C" | "D" | "F";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -643,6 +871,7 @@ export interface components {
             hints: components["schemas"]["HintsOut"];
             /** Timeline */
             timeline: components["schemas"]["TimelineOut"][];
+            review: components["schemas"]["Review"] | null;
         };
         /** IncidentSummary */
         IncidentSummary: {
@@ -663,6 +892,56 @@ export interface components {
             detected_at: string;
             /** Opened At */
             opened_at: string | null;
+        };
+        /** LocalSignIn */
+        LocalSignIn: {
+            /** Name */
+            name: string;
+        };
+        /** MessageOut */
+        MessageOut: {
+            /** Incident Id */
+            incident_id: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Sender */
+            sender: string;
+            /** Text */
+            text: string;
+        };
+        /** Metric */
+        Metric: {
+            name: components["schemas"]["MetricName"];
+            /** Points */
+            points: number;
+            /** Max */
+            max: number;
+            /** Why */
+            why: string;
+        };
+        /**
+         * MetricName
+         * @enum {string}
+         */
+        MetricName: "classification" | "containment" | "speed" | "business" | "evidence" | "documentation";
+        /**
+         * Moment
+         * @description A line of the timeline that puts both sides next to each other.
+         */
+        Moment: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            side: components["schemas"]["Side"];
+            /** Message */
+            message: string;
+            /** After Closing */
+            after_closing: boolean;
         };
         /** Network */
         Network: {
@@ -740,10 +1019,98 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /** PlayerOut */
+        PlayerOut: {
+            /** Name */
+            name: string;
+            /** Is Admin */
+            is_admin: boolean;
+            /** Level */
+            level: string;
+        };
+        /** ProgressOut */
+        ProgressOut: {
+            /** Closed */
+            closed: number;
+            /** Handled Well */
+            handled_well: number;
+            /** Average */
+            average: number | null;
+            /** Next Level */
+            next_level: string | null;
+            /** Still Needed */
+            still_needed: number;
+            /** Good Enough */
+            good_enough: number;
+            /** Results */
+            results: components["schemas"]["ResultOut"][];
+        };
         /** ResetIn */
         ResetIn: {
             /** Confirm */
             confirm: boolean;
+        };
+        /** ResultOut */
+        ResultOut: {
+            /** Id */
+            id: number;
+            /** Incident Id */
+            incident_id: string | null;
+            /** Title */
+            title: string;
+            /** Score */
+            score: number;
+            grade: components["schemas"]["Grade"];
+            /** Hints Used */
+            hints_used: number;
+            /** Counted */
+            counted: boolean;
+            /**
+             * Closed At
+             * Format: date-time
+             */
+            closed_at: string;
+        };
+        /** Review */
+        Review: {
+            verdict: components["schemas"]["Verdict"];
+            /** Title */
+            title: string;
+            chosen: components["schemas"]["Classification"];
+            best: components["schemas"]["Classification"];
+            /** Accepted */
+            accepted: boolean;
+            /** Why */
+            why: string;
+            attack: components["schemas"]["AttackResult"] | null;
+            score: components["schemas"]["Score"];
+            /** Timeline */
+            timeline: components["schemas"]["Moment"][];
+            /** Missed */
+            missed: string[];
+            /** Techniques */
+            techniques: components["schemas"]["Technique"][];
+            /** Actions */
+            actions: components["schemas"]["ReviewedAction"][];
+            /** Steps */
+            steps: components["schemas"]["ReviewedStep"][];
+        };
+        /** ReviewedAction */
+        ReviewedAction: {
+            /** Actions */
+            actions: components["schemas"]["TargetedAction"][];
+            verdict: components["schemas"]["ActionVerdict"];
+            /** Why */
+            why: string;
+        };
+        /** ReviewedStep */
+        ReviewedStep: {
+            /** Do */
+            do: string;
+            /** Why */
+            why: string;
+            /** Done */
+            done: boolean | null;
         };
         /** ScenarioOut */
         ScenarioOut: {
@@ -759,6 +1126,24 @@ export interface components {
             start_window: string;
             /** Weight */
             weight: number;
+        };
+        /** Score */
+        Score: {
+            /** Total */
+            total: number;
+            grade: components["schemas"]["Grade"];
+            /** Metrics */
+            metrics: components["schemas"]["Metric"][];
+            /** Detect Seconds */
+            detect_seconds: number | null;
+            /** Stop Seconds */
+            stop_seconds: number | null;
+            /** Damage */
+            damage: number;
+            /** Business Impact */
+            business_impact: number;
+            /** Hints Used */
+            hints_used: number;
         };
         /** SearchOut */
         SearchOut: {
@@ -785,10 +1170,37 @@ export interface components {
          */
         Severity: "P1" | "P2" | "P3" | "P4";
         /**
+         * Side
+         * @enum {string}
+         */
+        Side: "attacker" | "analyst";
+        /** SignInOptions */
+        SignInOptions: {
+            /** Providers */
+            providers: string[];
+            /** Local */
+            local: boolean;
+        };
+        /**
          * TargetType
          * @enum {string}
          */
         TargetType: "host" | "user" | "ip" | "domain" | "cloud_key" | "message" | "incident";
+        /** TargetedAction */
+        TargetedAction: {
+            action: components["schemas"]["ActionName"];
+            /** Target */
+            target: string | null;
+        };
+        /** Technique */
+        Technique: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Url */
+            url: string;
+        };
         /** TicketIn */
         TicketIn: {
             /** Summary */
@@ -810,7 +1222,7 @@ export interface components {
          * TimelineKind
          * @enum {string}
          */
-        TimelineKind: "state_entered" | "events" | "alert" | "action_requested" | "action_completed" | "effect" | "business_impact" | "revealed" | "consequence_scheduled" | "consequence_triggered" | "consequence_cancelled" | "incident_ended" | "analyst_status" | "hint";
+        TimelineKind: "state_entered" | "events" | "alert" | "action_requested" | "action_completed" | "effect" | "business_impact" | "revealed" | "consequence_scheduled" | "consequence_triggered" | "consequence_cancelled" | "incident_ended" | "analyst_status" | "hint" | "message";
         /** TimelineOut */
         TimelineOut: {
             /**
@@ -822,14 +1234,13 @@ export interface components {
             kind: components["schemas"]["TimelineKind"];
             /** Message */
             message: string;
+            /** Sender */
+            sender: string | null;
         };
         /** TriggerIn */
         TriggerIn: {
-            /**
-             * Scenario Id
-             * @description Omit for a random one, so you don't know what is coming.
-             */
-            scenario_id?: string | null;
+            /** Scenario Id */
+            scenario_id: string;
         };
         /** TriggerOut */
         TriggerOut: {
@@ -896,6 +1307,11 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * Verdict
+         * @enum {string}
+         */
+        Verdict: "right" | "partly" | "wrong";
     };
     responses: never;
     parameters: never;
@@ -905,6 +1321,205 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    sign_in_options_auth_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInOptions"];
+                };
+            };
+        };
+    };
+    sign_in_locally_auth_local_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalSignIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_out_auth_sign_out_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_signing_in_auth__provider__start_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            307: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_signing_in_auth__provider__callback_get: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+            };
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            307: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_player_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerOut"];
+                };
+            };
+        };
+    };
+    delete_account_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read_progress_me_progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressOut"];
+                };
+            };
+        };
+    };
     list_alerts_alerts_get: {
         parameters: {
             query?: {
@@ -995,6 +1610,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_report_incidents__incident_id__report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                incident_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_company_company_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanyOut"];
                 };
             };
         };
@@ -1306,6 +1970,90 @@ export interface operations {
             };
         };
     };
+    start_incident_game_incidents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerOut"];
+                };
+            };
+        };
+    };
+    update_clock_game_clock_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClockIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClockOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_game_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_scenarios_admin_scenarios_get: {
         parameters: {
             query?: never;
@@ -1326,7 +2074,7 @@ export interface operations {
             };
         };
     };
-    trigger_incident_admin_incidents_post: {
+    start_chosen_incident_admin_incidents_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -1378,70 +2126,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TruthOut"];
                 };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_clock_admin_clock_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClockIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ClockOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reset_admin_reset_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ResetIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Validation Error */
             422: {

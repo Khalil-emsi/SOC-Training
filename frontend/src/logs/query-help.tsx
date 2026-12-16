@@ -17,7 +17,7 @@ export function QueryHelp() {
       <div
         id="query-help"
         popover="auto"
-        className="m-auto w-[44rem] max-w-[calc(100vw-2rem)] rounded-lg border border-edge bg-panel p-6 text-ink shadow-2xl shadow-black/40 backdrop:bg-black/40"
+        className="m-auto w-[44rem] max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-panel p-6 text-ink shadow-xl shadow-night/20 backdrop:bg-night/40"
       >
         <h2 className="text-lg font-semibold">How to write a query</h2>
         <p className="mt-1 text-muted">

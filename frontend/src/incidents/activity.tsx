@@ -56,9 +56,16 @@ function Item({ item }: { item: ActivityItem }) {
       );
     case "note":
       return (
-        <div className="rounded-lg bg-panel px-4 py-2.5">
+        <div className="card px-4 py-2.5">
           <p className="break-words whitespace-pre-wrap">{item.text}</p>
           <p className="text-sm text-muted">Note by {item.author}</p>
+        </div>
+      );
+    case "message":
+      return (
+        <div className="rounded-xl bg-raised px-4 py-2.5">
+          <p>{item.text}</p>
+          <p className="text-sm text-muted">Message from {item.sender}</p>
         </div>
       );
     case "event":

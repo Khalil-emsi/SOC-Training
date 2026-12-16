@@ -1,4 +1,4 @@
-import type { ActionName } from "../api/client";
+import type { ActionName, Classification } from "../api/client";
 
 interface ActionText {
   label: string;
@@ -86,5 +86,13 @@ export const CLOSINGS = [
   "close_false_positive",
 ] as const satisfies ActionName[];
 
+/** "benign true positive" */
+export const classificationName = (classification: Classification) =>
+  ACTION_TEXT[`close_${classification}`].label.replace("Close as ", "");
+
 /** "authorized_keys" -> "authorized keys" */
 export const humanize = (name: string) => name.replaceAll("_", " ");
+
+/** "Isolate host srv-web-02" */
+export const actionTitle = (a: { action: ActionName; target?: string | null }) =>
+  [ACTION_TEXT[a.action].label, a.target].filter(Boolean).join(" ");

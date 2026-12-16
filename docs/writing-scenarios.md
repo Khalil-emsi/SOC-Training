@@ -19,7 +19,8 @@ the format reference; `scenarios/ssh-bruteforce-01.yaml` is a full worked exampl
 | `states` | yes | attacker stages |
 | `terminal_states` | yes | `{name: {outcome: success/breach/benign, damage: 0-100}}` |
 | `hints` | no | where to look next, shown one at a time when a player asks |
-| `playbook` | no | reference steps, shown in the debrief |
+| `answer` | yes | how it should be closed and why, see below |
+| `playbook` | no | the steps of a good response, see below |
 
 ## Assets and variables
 
@@ -39,6 +40,30 @@ Players are often beginners. Write a few `hints`, from the first step to the las
 where to look and why, in plain words. Don't give the answer: that is for the `playbook`. They
 can use `{variables}`, and a log query between backticks becomes a link that runs it. They don't
 depend on the current state, so they must be true whenever they are read.
+
+## Answer and playbook
+
+When a player closes the incident, the console says whether that was right and why. Write these
+for a beginner: plain words, and reasons they could have found themselves.
+
+```yaml
+answer:
+  classification: benign_true_positive   # or true_positive, false_positive
+  also_accept: [false_positive]          # optional: less exact, but not a mistake
+  why: "The alert was right, but it was the nightly backup."
+
+playbook:
+  - do: "Search for a successful login from the same address."
+    why: "One that works means the attacker is inside."
+  - do: "Collect forensics on {target_host}."
+    why: "It shows what the attacker left behind."
+    action: collect_forensics            # optional: ticked if the player did it
+    if_reached: persistence              # optional: left out if the attack never got this far
+```
+
+`action` can be a compound action, and takes a `target` like an action rule does. Every
+response action is reviewed too, with the `feedback` of the rule that matched it. If no rule did,
+the engine works out a reason: wrong target, only half of a compound action, too late...
 
 ## States
 
@@ -79,7 +104,7 @@ actions:
   block_ip:                      # single rule
     effect: attacker_rotates_ip
     score: +1
-    feedback: "Shown in the debrief."
+    feedback: "Shown once the incident is closed."
 
   disable_account+kill_sessions: # compound: fires when the set is complete
     effect: contained
@@ -100,7 +125,7 @@ actions:
 | `effect` | default `no_effect`, see below |
 | `score` | added to the incident score |
 | `business_impact` | 0-100, added to business impact |
-| `feedback` | debrief text |
+| `feedback` | why it helped or didn't, shown once the incident is closed |
 | `sets` | hidden variables to set |
 | `reveals` | artifacts shown to the analyst (needed for `effect: reveals`, allowed with any effect) |
 | `delayed` | schedules a return to `trigger_scenario_state` after `after`, unless the `unless` conditions hold then. Only fires if the incident was stopped (halted or contained) |

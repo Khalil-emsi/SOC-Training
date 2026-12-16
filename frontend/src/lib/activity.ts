@@ -1,11 +1,12 @@
 import type { Alert, Incident, IncidentAction } from "../api/client";
-import { ACTION_TEXT, humanize } from "./actions";
+import { actionTitle, humanize } from "./actions";
 
 export type ActivityItem = { key: string; at: string } & (
   | { kind: "alert"; alert: Alert; text: string }
   | { kind: "action"; text: string; action: IncidentAction }
   | { kind: "note"; text: string; author: string }
   | { kind: "event"; text: string }
+  | { kind: "message"; text: string; sender: string }
 );
 
 /** Entries of the engine's timeline that the alerts, actions and notes don't already tell. */
@@ -22,6 +23,15 @@ export function buildActivity(incident: Incident): ActivityItem[] {
         kind: "event" as const,
         text: humanize(e.message).replace(/^Revealed:/, "Forensics found:"),
       })),
+    ...incident.timeline
+      .filter((e) => e.kind === "message")
+      .map((e, i) => ({
+        key: `message-${i}`,
+        at: e.at,
+        kind: "message" as const,
+        text: e.message,
+        sender: e.sender ?? "",
+      })),
     ...incident.alerts.map((a) => ({
       key: `alert-${a.id}`,
       at: a.raised_at,
@@ -33,7 +43,7 @@ export function buildActivity(incident: Incident): ActivityItem[] {
       key: `action-${i}`,
       at: a.requested_at,
       kind: "action" as const,
-      text: [ACTION_TEXT[a.action].label, a.target].filter(Boolean).join(" "),
+      text: actionTitle(a),
       action: a,
     })),
     ...incident.ticket.notes.map((n) => ({

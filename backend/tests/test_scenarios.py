@@ -97,8 +97,53 @@ class TestSshBruteforce:
         engine.act(inc.id, "kill_sessions", "deploy", "kill sessions")
         inc = engine.get(inc.id)
         assert inc.outcome is Outcome.SUCCESS
+        engine.act(inc.id, "reimage_host", "srv-web-02", "remove the key and the cron job")
         _advance(engine, clock, 180)
         assert engine.get(inc.id).outcome is Outcome.SUCCESS  # no reinfection
+
+    @pytest.mark.parametrize("minutes", [21, 36])  # persistence, lateral movement
+    def test_what_is_left_behind_lets_the_attacker_back_in(
+        self, engine: Engine, clock: ManualClock, minutes: int
+    ) -> None:
+        inc = engine.start(SSH)
+        _advance(engine, clock, minutes)
+        engine.act(inc.id, "disable_account", "deploy", "compromised")
+        engine.act(inc.id, "kill_sessions", "deploy", "kill sessions")
+        engine.act(inc.id, "close_true_positive", note="the attacker is out")
+        _advance(engine, clock, 121)
+        inc = engine.get(inc.id)
+        assert (inc.status, inc.current_state) == (IncidentStatus.ACTIVE, "reentry")
+        assert (inc.alerts[-1].severity, inc.alerts[-1].source) == ("P1", "srv-web-02")
+
+        engine.open(inc.id)
+        engine.act(inc.id, "reimage_host", "srv-web-02", "remove the way back in")
+        _advance(engine, clock, 10)
+        assert engine.get(inc.id).outcome is Outcome.SUCCESS
+        _advance(engine, clock, 600)
+        assert engine.get(inc.id).outcome is Outcome.SUCCESS  # for good, this time
+
+    def test_cleaning_up_after_containment(self, engine: Engine, clock: ManualClock) -> None:
+        inc = engine.start(SSH)
+        _advance(engine, clock, 36)
+        engine.act(inc.id, "disable_account", "deploy", "compromised")
+        engine.act(inc.id, "kill_sessions", "deploy", "kill sessions")
+        engine.act(inc.id, "collect_forensics", "srv-web-02", "what did they leave")
+        _advance(engine, clock, 5)
+        assert engine.get(inc.id).revealed == ["authorized_keys", "cron_job"]
+        engine.act(inc.id, "reimage_host", "srv-web-02", "remove it")
+        _advance(engine, clock, 600)
+        inc = engine.get(inc.id)
+        assert inc.outcome is Outcome.SUCCESS
+        assert "evidence_lost" not in inc.hidden
+
+    def test_nothing_to_clean_up_if_nobody_got_in(self, engine: Engine, clock: ManualClock) -> None:
+        inc = engine.start(SSH)
+        engine.act(inc.id, "disable_account", "deploy", "stop the guessing")
+        engine.act(inc.id, "reimage_host", "srv-web-02", "just in case")
+        _advance(engine, clock, 600)
+        inc = engine.get(inc.id)
+        assert inc.outcome is Outcome.SUCCESS
+        assert inc.actions[1].rule is None
 
     def test_kill_without_forensics_leaves_persistence(
         self, engine: Engine, clock: ManualClock

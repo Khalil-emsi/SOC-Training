@@ -1,8 +1,12 @@
 """Database tables.
 
-Redis holds the running incidents, hidden ground truth included. These tables hold the
-analyst's side: what the console lists, plus what only the analyst writes (ticket summary
-and notes). :mod:`app.db.projection` keeps the first part in step with the engine.
+Redis holds the running incidents, hidden ground truth included. These tables hold players and
+their results, and the analyst's side of each game: what the console lists, plus what only the
+analyst writes (ticket summary and notes). :mod:`app.db.projection` keeps the first part in
+step with the engine.
+
+Incident IDs start at INC-0001 in every game, so everything about an incident is keyed by the
+game as well. A query that forgets ``game_id`` shows one player the game of another.
 """
 
 from __future__ import annotations
@@ -10,14 +14,23 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
 
-from sqlalchemy import DateTime, Dialect, ForeignKey, MetaData, Text, TypeDecorator
+from sqlalchemy import (
+    DateTime,
+    Dialect,
+    ForeignKey,
+    ForeignKeyConstraint,
+    MetaData,
+    Text,
+    TypeDecorator,
+)
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy import UniqueConstraint as Unique
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.engine.actions import ActionName
-from app.engine.incident import AnalystStatus, Classification
-from app.engine.schema import Severity
+from app.engine.incident import AnalystStatus
+from app.engine.schema import Classification, Severity
+from app.engine.scoring import Grade
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -66,17 +79,73 @@ class Base(DeclarativeBase):
     }
 
 
-class SimulationRow(Base):
-    """The simulation the other rows belong to (a single row)."""
+# ====================================================================== players
 
-    __tablename__ = "simulation"
+
+class UserRow(Base):
+    __tablename__ = "users"
+    __table_args__ = (Unique("provider", "subject"),)
 
     id: Mapped[str] = mapped_column(primary_key=True)
+    provider: Mapped[str]
+    """Who vouches for them: ``github``, ``google``, or ``local`` (nobody)."""
+    subject: Mapped[str]
+    """Their ID there."""
+    name: Mapped[str]
+    is_admin: Mapped[bool]
+    created_at: Mapped[datetime]
+
+
+class LoginRow(Base):
+    """A browser that is signed in."""
+
+    __tablename__ = "logins"
+
+    token_hash: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime]
+
+
+class ResultRow(Base):
+    """How a player did on an incident, the first time they closed it."""
+
+    __tablename__ = "results"
+    __table_args__ = (Unique("user_id", "simulation_id", "incident_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    simulation_id: Mapped[str]
+    incident_id: Mapped[str]
+    scenario_id: Mapped[str]
+    title: Mapped[str]
+    score: Mapped[int]
+    grade: Mapped[Grade]
+    hints_used: Mapped[int]
+    counted: Mapped[bool]
+    """False if the player could know the answer before closing it."""
+    closed_at: Mapped[datetime]
+    """Real time."""
+
+
+# ====================================================================== games
+
+
+class GameRow(Base):
+    __tablename__ = "games"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    simulation_id: Mapped[str | None]
+    """The simulation its incidents belong to. Starting over begins a new one."""
+    last_played_at: Mapped[datetime]
 
 
 class IncidentRow(Base):
     __tablename__ = "incidents"
 
+    game_id: Mapped[str] = mapped_column(
+        ForeignKey("games.id", ondelete="CASCADE"), primary_key=True
+    )
     id: Mapped[str] = mapped_column(primary_key=True)
     scenario_id: Mapped[str]
     """Gives the answer away: never returned by analyst-facing routes."""
@@ -101,12 +170,22 @@ class IncidentRow(Base):
     ticket: Mapped[TicketRow] = relationship(cascade="all, delete-orphan")
 
 
+def _of_incident(*unique: str) -> tuple[Unique | ForeignKeyConstraint, ...]:
+    return (
+        Unique("game_id", "incident_id", *unique),
+        ForeignKeyConstraint(
+            ["game_id", "incident_id"], ["incidents.game_id", "incidents.id"], ondelete="CASCADE"
+        ),
+    )
+
+
 class AlertRow(Base):
     __tablename__ = "alerts"
-    __table_args__ = (Unique("incident_id", "seq"),)
+    __table_args__ = _of_incident("seq")
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"))
+    game_id: Mapped[str]
+    incident_id: Mapped[str]
     seq: Mapped[int]
     rule: Mapped[str]
     source: Mapped[str | None]
@@ -125,10 +204,11 @@ class AlertRow(Base):
 
 class ActionRow(Base):
     __tablename__ = "actions"
-    __table_args__ = (Unique("incident_id", "seq"),)
+    __table_args__ = _of_incident("seq")
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"))
+    game_id: Mapped[str]
+    incident_id: Mapped[str]
     seq: Mapped[int]
     action: Mapped[ActionName]
     target: Mapped[str | None]
@@ -139,11 +219,11 @@ class ActionRow(Base):
 
 class TicketRow(Base):
     __tablename__ = "tickets"
+    __table_args__ = _of_incident()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    incident_id: Mapped[str] = mapped_column(
-        ForeignKey("incidents.id", ondelete="CASCADE"), unique=True
-    )
+    game_id: Mapped[str]
+    incident_id: Mapped[str]
     summary: Mapped[str] = mapped_column(Text, default="")
     classification: Mapped[Classification | None]
     escalated: Mapped[bool] = mapped_column(default=False)
@@ -156,7 +236,7 @@ class NoteRow(Base):
     __tablename__ = "notes"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"))
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
     at: Mapped[datetime]
     author: Mapped[str]
     text: Mapped[str] = mapped_column(Text)
