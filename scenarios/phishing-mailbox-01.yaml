@@ -1,0 +1,390 @@
+# Phishing -> stolen password and session -> app connected to the mailbox -> phishing from the
+# inside -> invoice fraud.
+#
+# Attack chain (hidden from the analyst):
+#   1. delivered           Four employees get an email with a link to a fake sign-in page. One of
+#                          them reports it, which is the alert.
+#   2. credentials_stolen  Another one opens the link and signs in. The page passes everything on
+#                          to the real one, so the attacker gets the password and an open session.
+#                          No alert fires: the analyst has to ask who else got the email.
+#   3. foothold            The attacker hides warnings with a mailbox rule, and connects an app
+#                          that can read the mailbox without the password.
+#   4. internal_phishing   Colleagues get an email from the real mailbox of the victim.
+#   5. fraud               Somebody pays a false invoice. Terminal: breach.
+#
+# Everything happens in the cloud mailbox: isolating the victim's computer doesn't help. And a
+# new password isn't enough once the app is connected: unless its access is revoked, the
+# attacker is back 2 hours later (reentry).
+
+id: phishing-mailbox-01
+name: "Phishing email leading to a stolen mailbox"
+category: true_positive
+mitre: [T1566.002, T1078.004, T1528, T1564.008, T1534, T1657]
+severity: P2
+start_window: "08:00-17:00"
+weight: 3
+
+assets:
+  reporter: p.duarte                  # got the email and didn't trust it
+  compromised_user: d.moreau          # got the email and signed in
+  target_host: ws-sales-01            # the victim's computer
+  recipients: "p.duarte,d.moreau,c.rossi,l.kim"
+  fraud_user: e.schmidt               # pays the false invoice
+  colleagues: "e.schmidt,c.rossi,m.laurent"
+  malicious_domain: halcyon-password.example
+  sender: it-support@halcyon-password.example
+  subject: "Your password expires today"
+  message_id: m-48213-7c1e
+  internal_message_id: m-48377-b20d
+  internal_subject: "New bank details, please use these from today"
+  pretext: "The email claimed to come from Halcyon's own IT, but the address it was sent from isn't Halcyon's."
+  attacker_ips: ["185.220.101.77"]
+  attacker_country: Brazil
+  rogue_app: "Mail Backup Pro"
+
+variants:
+  - reporter: e.schmidt
+    compromised_user: p.duarte
+    target_host: ws-hr-01
+    recipients: "d.moreau,p.duarte,e.schmidt,r.costa"
+    colleagues: "e.schmidt,a.okafor,c.rossi"
+    malicious_domain: docs-sharing.example
+    sender: no-reply@docs-sharing.example
+    subject: "Salary overview 2026 was shared with you"
+    message_id: m-51902-e4a7
+    internal_message_id: m-52038-19fc
+    pretext: "The email claimed that somebody had shared a salary document, but nobody at Halcyon uses that website."
+    attacker_country: Canada
+    rogue_app: "PDF Viewer Plus"
+  - reporter: r.costa
+    compromised_user: l.kim
+    target_host: ws-dev-02
+    recipients: "l.kim,p.duarte,r.costa,d.moreau"
+    colleagues: "e.schmidt,d.moreau,r.costa"
+    malicious_domain: parcel-tracking.example
+    sender: delivery@parcel-tracking.example
+    subject: "Your parcel is waiting: confirm your address"
+    message_id: m-60417-02bd
+    internal_message_id: m-60655-c83a
+    pretext: "The email claimed that a parcel was waiting, but a delivery company doesn't need anybody to sign in with their work account."
+    attacker_country: Singapore
+    rogue_app: "Inbox Cleaner"
+  - reporter: d.moreau
+    compromised_user: e.schmidt
+    target_host: ws-fin-01
+    recipients: "c.rossi,e.schmidt,d.moreau,p.duarte"
+    fraud_user: m.laurent
+    colleagues: "m.laurent,p.duarte,d.moreau"
+    malicious_domain: invoice-portal.example
+    sender: billing@invoice-portal.example
+    subject: "Invoice 20418 is overdue"
+    message_id: m-73350-9d16
+    internal_message_id: m-73518-5ee2
+    pretext: "The email claimed that an invoice was overdue, but Halcyon has no supplier with that address."
+    attacker_country: Australia
+    rogue_app: "Invoice Scanner"
+
+initial_state: delivered
+
+states:
+  delivered:
+    description: "Four employees receive an email with a link to a fake sign-in page. {reporter} reports it"
+    emits:
+      - template: email_delivered
+        before: 6m
+        vars: { sender: "{sender}", recipients: "{recipients}", subject: "{subject}", message_id: "{message_id}", url: "https://{malicious_domain}/signin" }
+      - template: email_reported
+        vars: { user: "{reporter}", message_id: "{message_id}", subject: "{subject}" }
+    alert:
+      rule: "Employee reported a suspicious email"
+      severity: P3
+      user: "{reporter}"
+    sets: { mail_removed: false }
+    escalate_after: 10m
+    next: credentials_stolen
+    actions:
+      quarantine_email:
+        effect: contained
+        sets: { mail_removed: true }
+        score: +5
+        feedback: "The best response: the email was gone from every mailbox before anybody opened the link."
+      block_domain:
+        effect: no_effect
+        score: +2
+        feedback: "Good: the page can't be opened from the office any more. But the email was still in the mailboxes, and at home or on a phone the link works."
+      close_false_positive:
+        score: -3
+        feedback: "This was a real phishing email. Four people had it in their mailbox, and only one of them reported it."
+
+  credentials_stolen:
+    description: "{compromised_user} opens the link and signs in on the fake page. The attacker gets the password and uses it at once"
+    emits:
+      - template: dns_query
+        vars: { host: "{target_host}", query: "{malicious_domain}", answer: "{attacker_ip}" }
+      - template: network_flow
+        after: 10s
+        vars: { src_host: "{target_host}", dst_ip: "{attacker_ip}", dst_port: "443", dst_domain: "{malicious_domain}" }
+      - template: cloud_signin
+        after: 1m
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}" }
+      - template: mailbox_read
+        after: 2m
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}" }
+      - template: mailbox_read
+        after: 5m
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}" }
+    alert: null                       # the analyst must ask who else got the email
+    damage: 20
+    escalate_after: 10m
+    next: foothold
+    actions:
+      reset_password+kill_sessions:
+        effect: contained
+        score: +5
+        feedback: "The best response: the stolen password is worthless, and the attacker was thrown out before they could leave anything behind."
+      disable_account+kill_sessions:
+        effect: contained
+        business_impact: 5
+        message: &locked_out
+          sender: "IT manager"
+          text: "{compromised_user} can't work: the account is locked. When can it be used again?"
+        score: +4
+        feedback: "The attacker is out. But {compromised_user} can't work until the account is enabled again: a new password would have done the same."
+      quarantine_email: &remove_mail
+        - when: { mail_removed: false }
+          effect: no_effect
+          sets: { mail_removed: true }
+          score: +1
+          feedback: "Right: nobody else can open the link any more. But {compromised_user} had already signed in on that page, so the attacker stayed in."
+      block_domain: &block_page
+        effect: no_effect
+        score: +1
+        feedback: "This keeps the others in the office from opening the page. The attacker already had the password of {compromised_user}, and didn't need the page any more."
+      block_ip: &block_address
+        effect: no_effect
+        feedback: "The mailbox is in the cloud, so the attacker doesn't come through the company's firewall. Blocking their address there changes nothing for them."
+      revoke_tokens:
+        effect: no_effect
+        feedback: "This takes away the access of connected apps. At that point the attacker was using the password, not an app."
+      isolate_host: &isolate_computer
+        target: "{target_host}"
+        effect: no_effect
+        business_impact: 5
+        message:
+          sender: "IT manager"
+          text: "{target_host} has no network, so {compromised_user} can't work. Is something wrong with it?"
+        feedback: "The attacker never was on this computer. They use the mailbox over the internet, from their own."
+      collect_forensics: &examine_computer
+        target: "{target_host}"
+        effect: no_effect
+        feedback: "There was nothing to find on this computer: the attacker only used the mailbox, over the internet."
+      close_false_positive: &dismissed
+        score: -5
+        feedback: "The attacker was in the mailbox of {compromised_user}. Closing the incident let them go on."
+
+  foothold:
+    description: "The attacker hides warnings with a mailbox rule, and connects the app '{rogue_app}' to keep reading the mailbox of {compromised_user}"
+    emits:
+      - template: mailbox_rule_created
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}", name: "cleanup", rule: "delete emails with the words password, security or phishing" }
+      - template: app_connected
+        after: 30s
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}", app: "{rogue_app}", allowed: "read and send all your email" }
+      - template: mailbox_read
+        rate: 3/min
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}" }
+    alert:
+      rule: "New mailbox rule deletes security warnings"
+      severity: P2
+      source: "{attacker_ip}"
+      user: "{compromised_user}"
+    sets: { app_connected: true }
+    damage: 40
+    escalate_after: 15m
+    next: internal_phishing
+    actions: &in_the_mailbox
+      reset_password+kill_sessions:
+        - when: { app_connected: false }
+          effect: contained
+          sets: { credentials_revoked: true }
+          score: +4
+          feedback: "The attacker is out, and the app they had connected no longer had access either. Nothing is left that lets them back in."
+        - effect: partially_contained
+          sets: { credentials_revoked: true }
+          score: +2
+          feedback: "This threw the attacker out. But the app '{rogue_app}' they had connected doesn't need the password: it is a way back in."
+          delayed:
+            after: 2h
+            trigger_scenario_state: reentry
+            unless: { app_connected: false }
+      disable_account+kill_sessions:
+        - when: { app_connected: false }
+          effect: contained
+          sets: { credentials_revoked: true }
+          business_impact: 5
+          message: *locked_out
+          score: +3
+          feedback: "The attacker is out, and the app they had connected no longer had access either. But {compromised_user} can't work until the account is enabled again: a new password would have done the same."
+        - effect: partially_contained
+          sets: { credentials_revoked: true }
+          business_impact: 5
+          message: *locked_out
+          score: +1
+          feedback: "This threw the attacker out. But the app '{rogue_app}' they had connected keeps its access, and works again as soon as the account is enabled."
+          delayed:
+            after: 2h
+            trigger_scenario_state: reentry
+            unless: { app_connected: false }
+      revoke_tokens:
+        - when: { credentials_revoked: true, app_connected: true }
+          effect: contained
+          sets: { app_connected: false }
+          score: +3
+          feedback: "This took away the access of '{rogue_app}', the last way back in."
+        - when: { app_connected: true }
+          effect: no_effect
+          sets: { app_connected: false }
+          score: +3
+          feedback: "This took away the access of '{rogue_app}', so that a new password really keeps the attacker out. Until then they were still signed in."
+      quarantine_email:
+        - target: "{internal_message_id}"
+          when: { internal_mail_removed: false }
+          effect: no_effect
+          sets: { internal_mail_removed: true }
+          score: +1
+          feedback: "Right: the false email is gone from the mailboxes of the colleagues. But as long as the attacker is in, they can send another one."
+        - when: { mail_removed: false }
+          effect: no_effect
+          sets: { mail_removed: true }
+          score: +1
+          feedback: "Right: nobody else can open the link any more. But {compromised_user} had already signed in on that page, so the attacker stayed in."
+      block_domain: *block_page
+      block_ip: *block_address
+      isolate_host: *isolate_computer
+      collect_forensics: *examine_computer
+      close_false_positive: *dismissed
+
+  internal_phishing:
+    description: "The attacker writes to colleagues from the real mailbox of {compromised_user}, asking them to pay to another bank account"
+    emits:
+      - template: email_delivered
+        vars: { from_user: "{compromised_user}", recipients: "{colleagues}", subject: "{internal_subject}", message_id: "{internal_message_id}" }
+      - template: mailbox_read
+        rate: 3/min
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}" }
+    alert:
+      rule: "Email about new bank details sent to several colleagues"
+      severity: P2
+      user: "{compromised_user}"
+    sets: { internal_mail_removed: false }
+    damage: 60
+    escalate_after: 20m
+    next: fraud
+    actions: *in_the_mailbox
+
+  reentry:
+    description: "The attacker is back: the app '{rogue_app}' still has access to the mailbox of {compromised_user}"
+    emits:
+      - template: mailbox_read
+        rate: 4/min
+        vars: { user: "{compromised_user}", src_ip: "{attacker_ip}", country: "{attacker_country}", app: "{rogue_app}" }
+    alert:
+      rule: "Unknown app reads a whole mailbox"
+      severity: P1
+      source: "{attacker_ip}"
+      user: "{compromised_user}"
+    damage: 60
+    escalate_after: 20m
+    next: fraud
+    actions:
+      revoke_tokens:
+        effect: contained
+        sets: { app_connected: false }
+        score: +3
+        feedback: "This took away the access of '{rogue_app}', which is how the attacker had come back."
+      reset_password+kill_sessions: &app_needs_no_password
+        effect: no_effect
+        feedback: "The attacker came back through the app they had connected. It doesn't need the password, so this didn't stop it."
+      disable_account+kill_sessions: *app_needs_no_password
+      quarantine_email: *remove_mail
+      block_domain: *block_page
+      block_ip: *block_address
+      isolate_host: *isolate_computer
+      collect_forensics: *examine_computer
+      close_false_positive: *dismissed
+
+  fraud:
+    description: "{fraud_user} believes the email from {compromised_user} and pays 48,000 euros to the attacker"
+    emits:
+      - template: email_delivered
+        vars: { from_user: "{fraud_user}", recipients: "{compromised_user}", subject: "Re: {internal_subject}", message_id: "{internal_message_id}-re" }
+    alert:
+      rule: "Payment to a bank account that was never used before"
+      severity: P1
+      user: "{fraud_user}"
+    damage: 80
+
+terminal_states:
+  contained:
+    outcome: success
+    actions:                          # the emails that are still in the mailboxes
+      quarantine_email:
+        - target: "{internal_message_id}"
+          when: { internal_mail_removed: false }
+          sets: { internal_mail_removed: true }
+          score: +1
+          feedback: "Right: without this, a colleague could still have paid to the attacker's bank account."
+        - when: { mail_removed: false }
+          sets: { mail_removed: true }
+          score: +1
+          feedback: "Right: the email was still in the other mailboxes, and the next person could have opened the link."
+      block_domain:
+        score: +1
+        feedback: "A good precaution: nobody in the office can open the fake page any more."
+  fraud: { outcome: breach, damage: 80 }
+
+hints:
+  - "Start with the email. Search the logs for `event.action:email_reported AND user.name:{reporter}`, open the event, and select the value of email.message_id. Then empty the search box and press Search, so that only the message ID is left as a filter. You now see every event about this email: who sent it, and who else received it."
+  - "One person reported it. The others may have opened the link. A computer has to look up the address of a website before it can open it, so search for `dns.question.name:{malicious_domain}`. If there is nothing yet, check again a few minutes later."
+  - "Somebody who signed in on a fake page gave their password away. Does anybody sign in from an unusual place? Halcyon's staff work in France, so search for `event.action:cloud_signin AND NOT source.geo.country_name:France`."
+  - "If an attacker is in a mailbox, a new password alone doesn't end the session they have open. Which two actions together stop new sign-ins and throw out whoever is signed in?"
+  - "Attackers like to keep a way back in. Search for `event.action:(mailbox_rule_created OR app_connected)`. A connected app keeps its access after a password change. Look in the list of actions for the one that takes it away."
+  - "Don't forget the email itself: as long as it is in the mailboxes, somebody else can open the link. The action that removes it asks for its message ID."
+
+answer:
+  classification: true_positive
+  why: "{pretext} The link led to a copy of the sign-in page, made to steal passwords. That is an attack, even if nobody had opened the link."
+
+playbook:
+  - do: "Look at the email that was reported: who sent it, and where its link leads."
+    why: "{pretext} The link goes to {malicious_domain}."
+  - do: "Find out who else received it."
+    why: "The same email went to four people, and only {reporter} reported it."
+  - do: "Quarantine the email, using its message ID."
+    why: "It removes the email from every mailbox at once. Done quickly, nobody opens the link. Done later, it protects those who haven't yet."
+    action: quarantine_email
+  - do: "Block the domain {malicious_domain}."
+    why: "Nobody in the office can open the fake page any more. It doesn't help somebody who already did, or who is at home."
+    action: block_domain
+  - do: "Check whether anybody opened the link, and whether somebody signs in from an unusual place."
+    why: "{target_host} looked up the address of the page, and a minute later somebody in {attacker_country} signed in as {compromised_user}. No alert told you about it."
+    if_reached: credentials_stolen
+  - do: "Reset the password of {compromised_user} and kill the sessions."
+    why: "The new password makes the stolen one worthless. Killing the sessions throws out the attacker who is already signed in. It takes both."
+    action: reset_password+kill_sessions
+    or_action: disable_account+kill_sessions
+    if_reached: credentials_stolen
+  - do: "Revoke the tokens of {compromised_user}."
+    why: "The attacker had connected the app '{rogue_app}' to the mailbox. An app keeps its access after a password change, until somebody takes it away."
+    action: revoke_tokens
+    if_reached: foothold
+  - do: "Quarantine the email the attacker sent to colleagues."
+    why: "It came from a colleague's real mailbox, so people believe it. While it is there, somebody can still pay to the wrong account."
+    action: quarantine_email
+    target: "{internal_message_id}"
+    if_reached: internal_phishing
+  - do: "Leave the computer of {compromised_user} alone."
+    why: "The attacker never was on {target_host}: they used the mailbox over the internet. Isolating it only keeps somebody from working."
+    if_reached: credentials_stolen
+  - do: "Close the incident as a true positive, once the attacker is out."
+    why: "A phishing email is an attack, whether or not somebody falls for it. Check the logs first: nobody signs in or reads email from the attacker's address any more."

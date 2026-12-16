@@ -37,7 +37,7 @@ def read_truth(incident_id: str, sim: Sim) -> TruthOut:
         incident = sim.look_up(incident_id)
     except KeyError:
         raise HTTPException(404, f"unknown incident {incident_id!r}") from None
-    scenario = sim.engine.scenarios[incident.scenario_id]
+    scenario = sim.engine.scenario_of(incident)
     return TruthOut(
         scenario_id=scenario.id,
         scenario_name=scenario.name,

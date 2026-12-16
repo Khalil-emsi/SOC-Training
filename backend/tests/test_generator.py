@@ -15,8 +15,9 @@ from app.engine.clock import ManualClock
 from app.engine.schema import Scenario
 from app.engine.state_machine import Engine
 from app.engine.units import parse_duration
-from app.logs.ecs import flatten
+from app.logs.ecs import flatten, timestamp
 from app.logs.generator import LogPump, incident_events
+from app.logs.mapping import index_body
 from app.logs.sinks import (
     JsonlSink,
     ListSink,
@@ -41,7 +42,7 @@ def _events(
 ) -> list[dict[str, Any]]:
     inc = engine.get(incident_id)
     events = incident_events(
-        inc, engine.scenarios[inc.scenario_id], engine.inventory, start, end, random.Random(seed)
+        inc, engine.scenario_of(inc), engine.inventory, start, end, random.Random(seed)
     )
     assert all(e.incident_id == incident_id for e in events)
     return [flatten(e.doc) for e in events]
@@ -232,7 +233,19 @@ def test_opensearch_sink_creates_index_once() -> None:
     sink = OpenSearchSink(client, index="test-logs")
     sink.ensure_index()
     client.indices.create.assert_called_once()
+    client.indices.put_mapping.assert_not_called()
     assert sink.write([]) == 0
+
+
+def test_opensearch_sink_adds_new_fields_to_an_older_index_once() -> None:
+    client = MagicMock()
+    client.indices.exists.return_value = True
+    sink = OpenSearchSink(client, index="test-logs")
+    sink.ensure_index()
+    sink.ensure_index()
+    client.indices.create.assert_not_called()
+    client.indices.put_mapping.assert_called_once()
+    assert "email" in client.indices.put_mapping.call_args.kwargs["body"]["properties"]
 
 
 @pytest.fixture
@@ -257,6 +270,15 @@ def _opensearch_url() -> str | None:
 )
 def test_pivot_timeline_buckets_follow_the_time_range(span: str, seconds: int) -> None:
     assert bucket_seconds(T0, T0 + parse_duration(span)) == seconds
+
+
+def test_opensearch_accepts_new_fields_in_an_older_index(opensearch_sink: OpenSearchSink) -> None:
+    older = index_body()
+    for field in ("email", "application"):
+        del older["mappings"]["properties"][field]
+    opensearch_sink.client.indices.create(index=opensearch_sink.index, body=older)
+    doc = {"@timestamp": timestamp(T0), "email": {"subject": "Invoice"}}
+    assert opensearch_sink.write([doc]) == 1
 
 
 def test_opensearch_roundtrip(

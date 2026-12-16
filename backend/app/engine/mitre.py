@@ -31,10 +31,13 @@ NAMES = {
     "T1496": "Resource Hijacking",
     "T1498": "Network Denial of Service",
     "T1505.003": "Server Software Component: Web Shell",
+    "T1528": "Steal Application Access Token",
     "T1534": "Internal Spearphishing",
+    "T1564.008": "Hide Artifacts: Email Hiding Rules",
     "T1566": "Phishing",
     "T1566.002": "Phishing: Spearphishing Link",
     "T1567.002": "Exfiltration to Cloud Storage",
+    "T1657": "Financial Theft",
     "T1595.002": "Active Scanning: Vulnerability Scanning",
 }
 

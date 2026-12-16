@@ -10,7 +10,8 @@ Some noise deliberately resembles attacks. The analyst has to tell them apart:
 - internet SSH scanners hitting the exposed web server (but at a trickle, not 400/min);
 - the CI runner logging in as ``deploy`` (but from the known runner IP, with a key);
 - users mistyping their password (once, then succeeding);
-- the nightly backup's large transfer to the offsite vault at 02:00.
+- the large transfers that run at a fixed time every day (the backup at 02:00, for one);
+- staff signing in to their email from home, sorting it with rules and connecting apps to it.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from app.assets.addresses import random_public_ip
 from app.assets.inventory import Host, Inventory, User
 from app.logs.ecs import Doc
 from app.logs.templates import EventContext, render
@@ -99,19 +101,6 @@ SERVER_CRON = [
     ("svc_monitoring", "/opt/monitoring/bin/collect --push"),
 ]
 
-# First octets of commonly seen public address space (excludes private/reserved ranges).
-PUBLIC_FIRST_OCTETS = [
-    5, 23, 31, 37, 45, 46, 62, 77, 78, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 93,
-    94, 95, 102, 103, 109, 141, 151, 176, 178, 185, 188, 193, 194, 195, 212, 213, 217,
-]  # fmt: skip
-
-
-def random_public_ip(rng: random.Random) -> str:
-    return (
-        f"{rng.choice(PUBLIC_FIRST_OCTETS)}.{rng.randint(0, 255)}."
-        f"{rng.randint(0, 255)}.{rng.randint(1, 254)}"
-    )
-
 
 def poisson(rng: random.Random, lam: float) -> int:
     """Poisson-distributed count (Knuth for small means, normal approximation above)."""
@@ -125,6 +114,25 @@ def poisson(rng: random.Random, lam: float) -> int:
         if p <= limit:
             return k
         k += 1
+
+
+EXTERNAL_EMAILS = [
+    ("news@telecom-weekly.example", "This week in telecom", "https://telecom-weekly.example/latest"),
+    ("noreply@crm.saas-vendor.example", "Your daily sales summary", "https://crm.saas-vendor.example/"),
+    ("orders@office-supplies.example", "Your order is on its way", None),
+    ("accounts@tower-rentals.example", "Monthly statement", None),
+    ("events@network-forum.example", "Your ticket for the Network Forum", "https://network-forum.example/ticket"),
+    ("j.weber@fibre-partner.example", "Re: planning for next week", None),
+]  # fmt: skip
+INTERNAL_SUBJECTS = [
+    "Minutes of this morning", "Re: quick question", "Holiday planning", "Numbers for the meeting",
+    "Re: customer visit on Thursday", "New version of the presentation", "Lunch?",
+]  # fmt: skip
+MAILBOX_RULES = [
+    ("Newsletters", "move emails from news@telecom-weekly.example to the folder Reading"),
+    ("Orders", "move emails from orders@office-supplies.example to the folder Orders"),
+]
+MAILBOX_APPS = ["Calendar Sync", "Meeting Notes"]
 
 
 # ---------------------------------------------------------------------- sources
@@ -160,10 +168,14 @@ class NoiseGenerator:
             h for h in inventory.hosts if h.os.startswith("ubuntu") and h.role != "workstation"
         ]
         self.web_servers = [h for h in inventory.hosts if h.role == "public-website"]
+        self.ssh_exposed = [h for h in self.linux_servers if h.internet_facing]
         self.admins = [u for u in inventory.users if u.privileged and not u.service_account]
-        known = {e.name: e for e in inventory.known_external}
-        self.ci_runner_ip = str(known["ci-runner"].address)
-        self.backup_target = known["offsite-backup"]
+        self.external = {e.name: e for e in inventory.known_external}
+        self.ci_runner_ip = self.known_ip("ci-runner")
+        # Everybody has the same internet connection at home every day.
+        self.home_ips = {
+            u.username: random_public_ip(random.Random(u.username)) for u in self.people
+        }
         self.sources = default_sources()
         self.daily_jobs = default_daily_jobs()
 
@@ -204,6 +216,17 @@ class NoiseGenerator:
 
     def event(self, template: str, at: datetime, **variables: str) -> Doc:
         return render(template, EventContext(at, self.inventory, self.rng, variables))
+
+    def known_ip(self, name: str) -> str:
+        return str(self.external[name].address)
+
+    def message_id(self) -> str:
+        return f"m-{self.rng.randint(10_000, 99_999)}-{self.rng.randrange(16**4):04x}"
+
+    def whereabouts(self, user: User) -> str:
+        """The address somebody appears from: mostly the office, sometimes home."""
+        home = self.rng.random() < 0.25
+        return self.home_ips[user.username] if home else self.known_ip("office-internet")
 
     def pick_user_with_workstation(self) -> tuple[User, Host]:
         ws = self.rng.choice(self.workstations)
@@ -314,11 +337,12 @@ def website_visit(g: NoiseGenerator, at: datetime) -> list[Doc]:
 def internet_ssh_scan(g: NoiseGenerator, at: datetime) -> list[Doc]:
     """Opportunistic scanners: a handful of attempts, then they move on."""
     src = random_public_ip(g.rng)
+    host = g.rng.choice(g.ssh_exposed).name
     return [
         g.event(
             "ssh_auth_failed",
             at + timedelta(seconds=i * g.rng.uniform(1, 4)),
-            host="srv-web-02",
+            host=host,
             src_ip=src,
         )
         for i in range(g.rng.randint(1, 6))
@@ -387,38 +411,127 @@ def server_cron(g: NoiseGenerator, at: datetime) -> list[Doc]:
     return [g.event("cron_job_run", at, host=server.name, user=user, command_line=command)]
 
 
-def nightly_backup(g: NoiseGenerator, at: datetime) -> list[Doc]:
-    """The normal nightly backup: the baseline the backup false positive is judged against."""
-    target = g.backup_target
-    docs = [
+def supplier_ssh(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    """Partners and suppliers logging in to the machine that is open to them."""
+    host, user, origin, command = g.rng.choice(
+        [
+            ("srv-sftp-01", "svc_transfer", "partner-hub", "/usr/lib/openssh/sftp-server"),
+            ("srv-help-01", "ext_helpdesk", "helpdesk-supplier", "sudo systemctl status helpdesk"),
+        ]
+    )
+    return [
         g.event(
-            "cron_job_run",
+            "ssh_auth_success",
             at,
-            host="srv-backup-01",
-            user="svc_backup",
-            command_line=f"/opt/backup/bin/replicate --target {target.domain}",
+            host=host,
+            user=user,
+            src_ip=g.known_ip(origin),
+            method="publickey",
         ),
         g.event(
-            "dns_query",
-            at + timedelta(seconds=1),
-            host="srv-backup-01",
-            query=target.domain,
-            answer=str(target.address),
+            "process_start",
+            at + timedelta(seconds=g.rng.randint(1, 20)),
+            host=host,
+            user=user,
+            command_line=command,
         ),
     ]
-    for i in range(40):  # ~40 minutes of transfer, 0.5-0.9 GB per flow record
-        docs.append(
-            g.event(
-                "network_flow",
-                at + timedelta(minutes=i, seconds=g.rng.randint(0, 59)),
-                src_host="srv-backup-01",
-                dst_ip=str(target.address),
-                dst_port="443",
-                dst_domain=target.domain,
-                bytes=str(g.rng.randint(500_000_000, 900_000_000)),
-            )
+
+
+def external_email(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    sender, subject, url = g.rng.choice(EXTERNAL_EMAILS)
+    recipients = g.rng.sample(g.people, g.rng.choice([1, 1, 1, 2, 4]))
+    link = {"url": url} if url else {}
+    return [
+        g.event(
+            "email_delivered",
+            at,
+            sender=sender,
+            recipients=",".join(u.username for u in recipients),
+            subject=subject,
+            message_id=g.message_id(),
+            **link,
         )
-    return docs
+    ]
+
+
+def internal_email(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    sender, *recipients = g.rng.sample(g.people, g.rng.choice([2, 2, 2, 3, 4]))
+    return [
+        g.event(
+            "email_delivered",
+            at,
+            from_user=sender.username,
+            recipients=",".join(u.username for u in recipients),
+            subject=g.rng.choice(INTERNAL_SUBJECTS),
+            message_id=g.message_id(),
+        )
+    ]
+
+
+def cloud_signin(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    """Sometimes the password is wrong the first time."""
+    user = g.rng.choice(g.people)
+    common = {
+        "user": user.username,
+        "src_ip": g.whereabouts(user),
+        "app": g.rng.choice(["Webmail", "Outlook", "Outlook"]),
+    }
+    later = at + timedelta(seconds=g.rng.randint(5, 30))
+    failed = [g.event("cloud_signin", at, outcome="failure", **common)]
+    return [*(failed if g.rng.random() < 0.08 else []), g.event("cloud_signin", later, **common)]
+
+
+def mailbox_read(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    user = g.rng.choice(g.people)
+    return [
+        g.event("mailbox_read", at, user=user.username, src_ip=g.whereabouts(user), app="Outlook")
+    ]
+
+
+def mailbox_settings(g: NoiseGenerator, at: datetime) -> list[Doc]:
+    """Harmless rules and apps, as an attacker's are judged against these."""
+    user = g.rng.choice(g.people)
+    common = {"user": user.username, "src_ip": g.whereabouts(user)}
+    if g.rng.random() < 0.5:
+        name, rule = g.rng.choice(MAILBOX_RULES)
+        return [g.event("mailbox_rule_created", at, name=name, rule=rule, **common)]
+    return [g.event("app_connected", at, app=g.rng.choice(MAILBOX_APPS), **common)]
+
+
+def daily_transfer(host: str, user: str, command: str, destination: str) -> Emitter:
+    """A job that sends a lot of data out of the company at the same time every day.
+
+    This is what the false positives about such a job are compared with.
+    """
+
+    def emit(g: NoiseGenerator, at: datetime) -> list[Doc]:
+        target = g.external[destination]
+        docs = [
+            g.event("cron_job_run", at, host=host, user=user, command_line=command),
+            g.event(
+                "dns_query",
+                at + timedelta(seconds=1),
+                host=host,
+                query=target.domain,
+                answer=str(target.address),
+            ),
+        ]
+        for i in range(40):  # ~40 minutes of transfer, 0.5-0.9 GB per flow record
+            docs.append(
+                g.event(
+                    "network_flow",
+                    at + timedelta(minutes=i, seconds=g.rng.randint(0, 59)),
+                    src_host=host,
+                    dst_ip=str(target.address),
+                    dst_port="443",
+                    dst_domain=target.domain,
+                    bytes=str(g.rng.randint(500_000_000, 900_000_000)),
+                )
+            )
+        return docs
+
+    return emit
 
 
 def default_sources() -> list[NoiseSource]:
@@ -433,9 +546,46 @@ def default_sources() -> list[NoiseSource]:
         NoiseSource("internet_ssh_scan", 0.6, flat_curve, internet_ssh_scan),
         NoiseSource("admin_ssh", 0.25, office_curve, admin_ssh),
         NoiseSource("ci_deploy", 0.04, office_curve, ci_deploy),
+        NoiseSource("supplier_ssh", 0.05, flat_curve, supplier_ssh),
         NoiseSource("server_cron", 0.8, flat_curve, server_cron),
+        NoiseSource("external_email", 1.5, office_curve, external_email),
+        NoiseSource("internal_email", 2.0, office_curve, internal_email),
+        NoiseSource("cloud_signin", 0.8, office_curve, cloud_signin),
+        NoiseSource("mailbox_read", 1.5, office_curve, mailbox_read),
+        NoiseSource("mailbox_settings", 0.01, office_curve, mailbox_settings),
     ]
 
 
 def default_daily_jobs() -> list[DailyJob]:
-    return [DailyJob("nightly_backup", time(2, 0), nightly_backup)]
+    return [
+        DailyJob(
+            "nightly_backup",
+            time(2, 0),
+            daily_transfer(
+                "srv-backup-01",
+                "svc_backup",
+                "/opt/backup/bin/replicate --target vault.offsite-backup.example",
+                "offsite-backup",
+            ),
+        ),
+        DailyJob(
+            "reporting_copy",
+            time(3, 30),
+            daily_transfer(
+                "srv-db-01",
+                "svc_reports",
+                "/opt/reports/bin/export --to load.data-reports.example",
+                "reporting",
+            ),
+        ),
+        DailyJob(
+            "customer_invoices",
+            time(21, 0),
+            daily_transfer(
+                "srv-bill-01",
+                "svc_billing",
+                "/opt/billing/bin/send-invoices --to in.invoice-print.example",
+                "invoice-printer",
+            ),
+        ),
+    ]

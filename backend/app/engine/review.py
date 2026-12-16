@@ -260,12 +260,15 @@ class _Reviewer:
         return self.sc.default_target(action, self.inc.attacker_ip_index)
 
     def step_done(self, step: PlaybookStep) -> bool | None:
-        if step.action is None:
+        if not step.ways:
             return None
-        parts = set(parse_action_key(step.action))
+        return any(self.way_taken(way, step.target) for way in step.ways)
+
+    def way_taken(self, way: str, target: str | None) -> bool:
+        parts = set(parse_action_key(way))
         done: dict[str | None, set[ActionName]] = {}  # parts only count at the same stage
         for a in self.responses:
-            if a.action in parts and self.aimed_right(a.action, a.target, step.target):
+            if a.action in parts and self.aimed_right(a.action, a.target, target):
                 done.setdefault(a.state, set()).add(a.action)
         return any(actions == parts for actions in done.values())
 
@@ -355,11 +358,9 @@ class _Reviewer:
         terminal = self.sc.terminal_states.get(record.state or "")
         too_late = terminal is not None and terminal.outcome is Outcome.BREACH
         for step in self.steps:
-            if (
-                step.action
-                and record.action in parse_action_key(step.action)
-                and self.aimed_right(record.action, record.target, step.target)
-            ):
+            if any(
+                record.action in parse_action_key(way) for way in step.ways
+            ) and self.aimed_right(record.action, record.target, step.target):
                 late = "Too late to stop the attacker, but it still had to be done. "
                 return ActionVerdict.GOOD, (late if too_late else "") + self.resolve(step.why)
 

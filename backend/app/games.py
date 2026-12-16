@@ -8,6 +8,7 @@ is visible from another.
 from __future__ import annotations
 
 import logging
+import random
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -59,7 +60,9 @@ class Games:
         sessions: SessionFactory,
         real_now: Callable[[], datetime] = utcnow,
         list_indices: Callable[[str], list[str]] = lambda pattern: [],
+        vary: bool = True,
     ) -> None:
+        """``vary``: whether a scenario is about other machines and accounts each time."""
         self.settings = settings
         self.scenarios = scenarios
         self.inventory = inventory
@@ -69,6 +72,7 @@ class Games:
         self._redis = client
         self._make_sink = make_sink
         self._list_indices = list_indices
+        self._rng = random.Random() if vary else None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Games:
@@ -96,7 +100,7 @@ class Games:
         return Simulation(
             self.settings,
             game,
-            Engine(self.scenarios, self.inventory, store, clock),
+            Engine(self.scenarios, self.inventory, store, clock, self._rng),
             clock,
             self._make_sink(log_index(game.id)),
             self.sessions,

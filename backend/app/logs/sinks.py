@@ -98,14 +98,21 @@ class OpenSearchSink:
     def __init__(self, client: OpenSearch, index: str = DEFAULT_INDEX) -> None:
         self.client = client
         self.index = index
+        self._fields_added = False
 
     @classmethod
     def from_url(cls, url: str, index: str = DEFAULT_INDEX) -> OpenSearchSink:
         return cls(OpenSearch(hosts=[url], timeout=30), index)
 
     def ensure_index(self) -> None:
+        body = index_body()
         if not self.client.indices.exists(index=self.index):
-            self.client.indices.create(index=self.index, body=index_body())
+            self.client.indices.create(index=self.index, body=body)
+        elif not self._fields_added:
+            # The index of a game started before an update lacks the fields added since, and
+            # would refuse every event that has one.
+            self.client.indices.put_mapping(index=self.index, body=body["mappings"])
+        self._fields_added = True
 
     def delete_index(self) -> None:
         self.client.indices.delete(index=self.index, ignore_unavailable=True)

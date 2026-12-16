@@ -2,6 +2,7 @@ const EXAMPLES = [
   ["event.outcome:failure", "one exact value"],
   ["user.name:(root OR admin)", "either value"],
   ["event.action:ssh_login AND NOT user.name:deploy", "combine and exclude"],
+  ["event.action:email_delivered", "one kind of event, here emails"],
   ['source.ip:"10.10.0.0/16"', "a whole network"],
   ["host.name:srv-*", "anything starting like this"],
   ["process.command_line.text:backup", "a word inside a command line"],

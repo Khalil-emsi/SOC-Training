@@ -46,6 +46,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "source.port": LONG,
     "source.bytes": LONG,
     "source.domain": KEYWORD,
+    "source.geo.country_name": KEYWORD,
     "destination.ip": IP,
     "destination.port": LONG,
     "destination.bytes": LONG,
@@ -79,6 +80,14 @@ FIELDS: dict[str, dict[str, Any]] = {
     "http.response.status_code": LONG,
     "http.response.body.bytes": LONG,
     "user_agent.original": KEYWORD_AND_TEXT,
+    "url.domain": KEYWORD,
+    # email and cloud accounts
+    "email.message_id": KEYWORD,
+    "email.direction": KEYWORD,
+    "email.from.address": KEYWORD,
+    "email.to.address": KEYWORD,
+    "email.subject": KEYWORD_AND_TEXT,
+    "application.name": KEYWORD,
     # windows
     "winlog.event_id": KEYWORD,
     "winlog.channel": KEYWORD,

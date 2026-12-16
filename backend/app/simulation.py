@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import random
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -124,18 +125,23 @@ class Simulation:
             self.game.user_id,
             self.clock.ensure().simulation_id,
             incident,
-            score(incident, self.engine.scenarios[incident.scenario_id]),
+            score(incident, self.engine.scenario_of(incident)),
             self.real_now(),
         )
 
     # ================================================================== controls
 
     def trigger(self, scenario_id: str | None = None) -> Incident:
-        """Start an incident now: the given scenario, or a weighted random one."""
+        """Start an incident now: the given scenario, or a weighted random one.
+
+        The more often a scenario came up in this game, the less likely it is to come up again.
+        """
         spoiled = scenario_id is not None
         scenarios = list(self.engine.scenarios.values())
         if scenario_id is None:
-            (choice,) = self.rng.choices(scenarios, weights=[s.weight for s in scenarios])
+            played = Counter(self.engine.get(i).scenario_id for i in self.store.ids())
+            weights = [s.weight / (1 + played[s.id]) ** 2 for s in scenarios]
+            (choice,) = self.rng.choices(scenarios, weights=weights)
             scenario_id = choice.id
         chosen = scenario_id
 

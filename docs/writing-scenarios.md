@@ -15,6 +15,7 @@ the format reference; `scenarios/ssh-bruteforce-01.yaml` is a full worked exampl
 | `severity` | yes | `P1`-`P4` |
 | `start_window`, `weight` | no | when the scheduler may start it (M6) |
 | `assets` | no | variables for the scenario, see below |
+| `variants` | no | other values for them, so that it isn't the same every time, see below |
 | `initial_state` | yes | must be a key of `states` |
 | `states` | yes | attacker stages |
 | `terminal_states` | yes | `{name: {outcome: success/breach/benign, damage: 0-100}}` |
@@ -33,6 +34,35 @@ Naming conventions the engine relies on:
   (checked on load);
 - `target_host`, `compromised_user`, `attacker_ips`, `malicious_domain`, `leaked_key`,
   `message_id` are the **default targets** when a rule omits `target` (see below).
+
+## Variants
+
+A player gets the same scenario more than once. `variants` makes it about another machine or
+account the next time, so that they have to investigate again instead of remembering the answer:
+
+```yaml
+assets:
+  target_host: srv-web-02
+  compromised_user: deploy
+  service: "the public website"
+  attacker_ips: ["185.220.101.14", "45.155.205.99"]
+
+variants:
+  - target_host: srv-web-01            # the rest stays as in `assets`
+  - target_host: srv-sftp-01
+    compromised_user: svc_transfer
+    service: "the file exchange with partners"
+```
+
+Each incident uses `assets` or one of the variants, whichever the player has had least. A
+variant can only change variables that `assets` has. All of them are checked by `sim validate`.
+
+Anything that depends on the machine must be a variable too: what it is for, who complains when
+it is down, what was stolen. Read the whole text once with each variant in mind.
+
+In a game, `attacker_ips` are replaced by random addresses, as many as the scenario lists, so
+never write an address out in a hint: use `{attacker_ip}`. The `sim` command always uses `assets`
+exactly as written.
 
 ## Hints
 
@@ -61,7 +91,8 @@ playbook:
     if_reached: persistence              # optional: left out if the attack never got this far
 ```
 
-`action` can be a compound action, and takes a `target` like an action rule does. Every
+`action` can be a compound action, and takes a `target` like an action rule does. If there is
+another way that is as good, name it in `or_action`: either one ticks the step. Every
 response action is reviewed too, with the `feedback` of the rule that matched it. If no rule did,
 the engine works out a reason: wrong target, only half of a compound action, too late...
 
@@ -75,6 +106,9 @@ states:
       - template: cron_modified
         rate: 2/min              # omit for a single event on entry
         vars: { host: "{target_host}" }
+      - template: cron_job_run
+        after: 2m                # a single event can come later, or `before` the state
+        vars: { host: "{target_host}", user: root, command_line: "/tmp/.x" }
     alert:                       # or null: no alert, hunt for it
       rule: "Crontab of a service account modified"
       severity: P2
@@ -125,6 +159,7 @@ actions:
 | `effect` | default `no_effect`, see below |
 | `score` | added to the incident score |
 | `business_impact` | 0-100, added to business impact |
+| `message` | what a colleague (`sender`, `text`) writes to the analyst because of it |
 | `feedback` | why it helped or didn't, shown once the incident is closed |
 | `sets` | hidden variables to set |
 | `reveals` | artifacts shown to the analyst (needed for `effect: reveals`, allowed with any effect) |
@@ -168,8 +203,8 @@ trial-rendered when the scenario loads, so an unknown template or a missing vari
 
 | Template | Source | Variables |
 |---|---|---|
-| `ssh_auth_failed` | sshd | `host`, `src_ip`, `user?` (random spray username if omitted) |
-| `ssh_auth_success` | sshd | `host`, `src_ip`, `user`, `method?` (`password`/`publickey`) |
+| `ssh_auth_failed` | sshd | `host`, `src_host` or `src_ip`, `user?` (random spray username if omitted) |
+| `ssh_auth_success` | sshd | `host`, `src_host` or `src_ip`, `user`, `method?` (`password`/`publickey`) |
 | `cron_modified` | syslog | `host`, `user` |
 | `cron_job_run` | syslog | `host`, `user`, `command_line` |
 | `process_start` | auditd | `host`, `user`, `command_line`, `parent?` |
@@ -180,18 +215,25 @@ trial-rendered when the scenario loads, so an unknown template or a missing vari
 | `win_logon_success` | Windows 4624 | `host`, `user`, `logon_type?`, `src_ip?` |
 | `win_logon_failed` | Windows 4625 | `host`, `user`, `logon_type?`, `reason?`, `src_ip?` |
 | `win_process_created` | Windows 4688 | `host`, `user`, `command_line`, `parent?` |
+| `email_delivered` | mail gateway | `sender` or `from_user` (a colleague), `recipients` (users, separated by commas), `subject`, `message_id`, `url?` |
+| `email_reported` | mail gateway | `user`, `message_id`, `subject` |
+| `cloud_signin` | cloud accounts | `user`, `src_ip`, `country?` (France), `app?` (Webmail), `outcome?` (`success`/`failure`) |
+| `mailbox_read` | cloud accounts | `user`, `src_ip`, `country?`, `app?`, `count?` |
+| `mailbox_rule_created` | cloud accounts | `user`, `src_ip`, `name`, `rule`, `country?` |
+| `app_connected` | cloud accounts | `user`, `src_ip`, `app`, `allowed?`, `country?` |
 
 How emits turn into events:
 
 - `rate` emits produce a Poisson-distributed number of events, spread over the time the
   attacker is active in the state; 5x fewer once the attacker has gone quiet;
-- one-shot emits (no `rate`) fire once, within 5 seconds of entering the state;
+- one-shot emits (no `rate`) fire once, within 5 seconds of entering the state, or that much
+  `before` or `after` it. One with `after` never happens if the attacker is stopped first;
 - activity stops when the incident is halted or contained; a terminal state that is also
   a state (e.g. `exfiltration`) keeps emitting for 15 minutes after the breach;
 - after an IP rotation, `{attacker_ip}` in new events is the new IP.
 
 Background noise (logons, typos, DNS, browsing, website visitors, SSH scanners, admin
-sessions, CI deploys, cron, the nightly backup) is generated independently, using the same
+sessions, CI deploys, cron, daily transfers, email, cloud sign-ins) is generated independently, using the same
 templates, so attack events don't stand out by their format.
 
 ## Timing

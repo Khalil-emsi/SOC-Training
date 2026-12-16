@@ -4,17 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.logs.templates import EventContext, host_fields, template
+from app.logs.templates import EventContext, host_fields, ip_of, template
 
 FIREWALL = "fw-edge-01"
 DNS_RESOLVER = "srv-dc-01"
-
-
-def _ip_of(ctx: EventContext, host_var: str, ip_var: str) -> str:
-    """An endpoint given either as an inventory host name or as a raw IP."""
-    if host_var in ctx.vars:
-        return str(ctx.host(ctx.vars[host_var]).ip)
-    return ctx.var(ip_var)
 
 
 def _direction(src_internal: bool, dst_internal: bool) -> str:
@@ -29,8 +22,8 @@ def _direction(src_internal: bool, dst_internal: bool) -> str:
 
 @template("network_flow")
 def network_flow(ctx: EventContext) -> dict[str, Any]:
-    src_ip = _ip_of(ctx, "src_host", "src_ip")
-    dst_ip = _ip_of(ctx, "dst_host", "dst_ip")
+    src_ip = ip_of(ctx, "src_host", "src_ip")
+    dst_ip = ip_of(ctx, "dst_host", "dst_ip")
     dst_port = int(ctx.var("dst_port", "443"))
     out_bytes = int(ctx.var("bytes", str(ctx.rng.randint(800, 60_000))))
     in_bytes = int(ctx.var("bytes_in", str(ctx.rng.randint(400, 20_000))))

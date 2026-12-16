@@ -6,7 +6,8 @@ against the inventory, by naming convention:
 - keys ending in ``_host`` / ``_hosts`` must name inventory hosts;
 - keys ending in ``_user`` / ``_users`` must name inventory users.
 
-The host, IP or user an alert names must exist as well, so that it can be looked up.
+The host, IP or user an alert names must exist as well, so that it can be looked up. All of
+this goes for each variant of the scenario too.
 """
 
 from __future__ import annotations
@@ -52,11 +53,15 @@ def load_scenario(path: Path, inventory: Inventory | None = None) -> Scenario:
         raise ScenarioError(path, _format_validation_error(exc)) from exc
 
     if inventory is not None:
-        problems = [
-            *check_assets(scenario, inventory),
-            *check_alerts(scenario, inventory),
-            *check_templates(scenario, inventory),
-        ]
+        problems = []
+        for number, assets in enumerate(scenario.casts()):
+            cast = scenario.with_assets(assets)
+            found = [
+                *check_assets(cast, inventory),
+                *check_alerts(cast, inventory),
+                *check_templates(cast, inventory),
+            ]
+            problems += [f"variant {number}: {p}" if number else p for p in found]
         if problems:
             raise ScenarioError(path, "; ".join(problems))
     return scenario

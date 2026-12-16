@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from ipaddress import ip_address
 from typing import Annotated
 
@@ -43,6 +44,7 @@ from app.simulation import Simulation
 router = APIRouter(tags=["analyst"])
 
 MAX_MESSAGES = 20
+DOMAIN = re.compile(r"([a-z0-9_-]+\.)+[a-z0-9-]+")
 
 
 @router.get("/alerts")
@@ -96,7 +98,7 @@ def download_report(incident_id: str, session: Db, sim: Sim) -> Response:
     """The after-action report of a closed incident, as a Markdown file."""
     row = get_incident(incident_id, sim.game, session)
     incident = sim.engine.get(incident_id)
-    result = review(incident, sim.engine.scenarios[incident.scenario_id])
+    result = review(incident, sim.engine.scenario_of(incident))
     if result is None:
         raise HTTPException(409, "the report is ready once the incident is closed")
     notes = [(note.at, note.text) for note in row.ticket.notes]
@@ -236,6 +238,10 @@ def check_target(inventory: Inventory, action: ActionName, target: str | None) -
             return str(ip_address(target))
         except ValueError:
             raise HTTPException(422, f"{target!r} is not an IP address") from None
+    if target_type is TargetType.DOMAIN:
+        target = target.lower().rstrip(".")
+        if not DOMAIN.fullmatch(target):
+            raise HTTPException(422, f"{target!r} is not a domain: it looks like example.com")
     return target
 
 
@@ -264,7 +270,7 @@ def _alert(row: AlertRow) -> AlertOut:
 
 
 def _hints(sim: Simulation, incident: Incident) -> HintsOut:
-    total = len(sim.engine.scenarios[incident.scenario_id].hints)
+    total = len(sim.engine.scenario_of(incident).hints)
     return HintsOut(shown=incident.hints, total=total)
 
 
@@ -278,5 +284,5 @@ def _detail(sim: Simulation, row: IncidentRow) -> IncidentDetail:
         findings=incident.revealed,
         hints=_hints(sim, incident),
         timeline=[TimelineOut.model_validate(e) for e in incident.visible_timeline()],
-        review=review(incident, sim.engine.scenarios[incident.scenario_id]),
+        review=review(incident, sim.engine.scenario_of(incident)),
     )

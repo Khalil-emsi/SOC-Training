@@ -38,13 +38,18 @@ class Shift:
 
     def review(self) -> Review:
         incident = self.engine.get(self.id)
-        result = review(incident, self.engine.scenarios[incident.scenario_id])
+        result = review(incident, self.engine.scenario_of(incident))
         assert result is not None
         return result
 
 
 def _verdicts(result: Review) -> list[tuple[str, ActionVerdict]]:
     return [("+".join(a.action for a in r.actions), r.verdict) for r in result.actions]
+
+
+def _described(engine: Engine, state: str) -> str:
+    scenario = engine.scenarios[SSH]
+    return scenario.resolve(scenario.states[state].description)
 
 
 def _stages(result: Review) -> list[str]:
@@ -79,9 +84,7 @@ def test_ideal_response(engine: Engine, clock: ManualClock) -> None:
     result = shift.act("close_true_positive").review()
     assert result.verdict is Verdict.RIGHT
     assert result.attack is AttackResult.STOPPED
-    assert _stages(result) == [
-        engine.scenarios[SSH].states[s].description for s in ("bruteforce", "initial_access")
-    ]
+    assert _stages(result) == [_described(engine, s) for s in ("bruteforce", "initial_access")]
     # The two actions only worked together, so they are judged together.
     assert _verdicts(result) == [("disable_account+kill_sessions", GOOD)]
     # The attacker never got to leave anything behind: nothing to collect or to reimage.
@@ -208,22 +211,21 @@ def test_timeline_shows_both_sides(engine: Engine, clock: ManualClock) -> None:
     shift.act("close_true_positive").wait(121)
     told = [(m.side, m.message, m.after_closing) for m in shift.review().timeline]
     attacker, analyst = Side.ATTACKER, Side.ANALYST
-    states = engine.scenarios[SSH].states
     assert told == [
-        (attacker, states["bruteforce"].description, False),
+        (attacker, _described(engine, "bruteforce"), False),
         (analyst, "Alert (P3): Multiple failed SSH logins from single source", False),
         (analyst, "Incident opened", False),
         (analyst, "Block IP 185.220.101.14", False),
         (attacker, "Attacker rotates to 45.155.205.99", False),
-        (attacker, states["initial_access"].description, False),
-        (attacker, states["persistence"].description, False),
+        (attacker, _described(engine, "initial_access"), False),
+        (attacker, _described(engine, "persistence"), False),
         (analyst, "You asked for a hint", False),
         (analyst, "Disable account deploy", False),
         (analyst, "Kill sessions deploy", False),
         (attacker, "The attack was stopped for now", False),
         (analyst, "Incident closed as true positive", False),
         (attacker, "The attacker came back", True),
-        (attacker, states["reentry"].description, True),
+        (attacker, _described(engine, "reentry"), True),
         (analyst, "Alert (P1): Server connects to a known malicious address", True),
     ]
 

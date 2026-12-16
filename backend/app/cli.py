@@ -527,7 +527,7 @@ def status(
             typer.echo(f"{iid}  {inc.analyst_status:<12} alerts: {len(inc.alerts)}  highest: {top}")
         return
     inc = engine.get(incident_id)
-    typer.echo(render_status(inc, engine.scenarios[inc.scenario_id], clock.now(), reveal))
+    typer.echo(render_status(inc, engine.scenario_of(inc), clock.now(), reveal))
 
 
 @app.command()

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any
 
-from app.logs.templates import EventContext, host_fields, template
+from app.logs.templates import EventContext, host_fields, ip_of, template
 
 # Usernames brute-force tools cycle through when the scenario doesn't name one.
 SPRAY_USERNAMES = [
@@ -28,7 +28,7 @@ def _syslog(ctx: EventContext, host: str, program: str, pid: int, text: str) -> 
 @template("ssh_auth_failed")
 def ssh_auth_failed(ctx: EventContext) -> dict[str, Any]:
     host = ctx.var("host")
-    src_ip = ctx.var("src_ip")
+    src_ip = ip_of(ctx, "src_host", "src_ip")
     user = ctx.vars.get("user") or ctx.rng.choice(SPRAY_USERNAMES)
     port, pid = ctx.port(), ctx.pid()
     invalid = "" if _account_exists(ctx, user) else "invalid user "
@@ -55,7 +55,7 @@ def ssh_auth_failed(ctx: EventContext) -> dict[str, Any]:
 @template("ssh_auth_success")
 def ssh_auth_success(ctx: EventContext) -> dict[str, Any]:
     host = ctx.var("host")
-    src_ip = ctx.var("src_ip")
+    src_ip = ip_of(ctx, "src_host", "src_ip")
     user = ctx.var("user")
     method = ctx.var("method", "password")
     port, pid = ctx.port(), ctx.pid()

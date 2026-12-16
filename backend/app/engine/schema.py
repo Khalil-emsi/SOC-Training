@@ -34,6 +34,7 @@ ENGINE_HIDDEN_VARS = frozenset({"evidence_lost", "attacker_quiet", "partially_co
 """Hidden flags the engine maintains itself; scenarios may use them in conditions."""
 
 HiddenValue = bool | int | float | str
+Assets = dict[str, str | list[str]]
 MitreId = Annotated[str, StringConstraints(pattern=r"^T\d{4}(\.\d{3})?$")]
 
 
@@ -92,7 +93,19 @@ class Emit(_Model):
     template: str
     rate: EventsPerSecond | None = None
     """Events per second while in the state. ``None`` = emitted once on entry."""
+    before: Duration | None = None
+    """For a single event: it happened this long before the state was entered."""
+    after: Duration | None = None
+    """For a single event: it happens this long after that, if the state lasts until then."""
     vars: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def _only_single_events_are_timed(self) -> Self:
+        if (self.before or self.after) and self.rate is not None:
+            raise ValueError("'before' and 'after' are for single events, not for a 'rate'")
+        if self.before and self.after:
+            raise ValueError("an event is either 'before' or 'after' the state is entered")
+        return self
 
 
 class AlertSpec(_Model):
@@ -233,10 +246,16 @@ class PlaybookStep(_Model):
     action: str | None = None
     """The response action that does it, or several joined with ``+``. Investigation steps
     have none: the engine can't tell whether they were done."""
+    or_action: str | None = None
+    """Another way to do it, as good as ``action``."""
     target: str | None = None
     """What ``action`` must be aimed at. Omitted = inferred from conventional assets."""
     if_reached: str | None = None
     """Only needed if the attack got to this state."""
+
+    @property
+    def ways(self) -> list[str]:
+        return [way for way in (self.action, self.or_action) if way is not None]
 
 
 class Scenario(_Model):
@@ -247,7 +266,10 @@ class Scenario(_Model):
     severity: Severity
     start_window: str = "00:00-23:59"
     weight: float = Field(default=1.0, gt=0)
-    assets: dict[str, str | list[str]] = {}
+    assets: Assets = {}
+    variants: list[Assets] = []
+    """Other values for some of the ``assets``. Each incident uses one set, so that the same
+    scenario is about another machine or account the next time."""
     initial_state: str
     states: dict[str, State]
     terminal_states: dict[str, TerminalState]
@@ -275,6 +297,11 @@ class Scenario(_Model):
         if self.initial_state not in self.states:
             errors.append(f"initial_state {self.initial_state!r} is not a state")
 
+        for number, variant in enumerate(self.variants, 1):
+            for key, value in variant.items():
+                if type(value) is not type(self.assets.get(key)):
+                    errors.append(f"variant {number}: {key!r} isn't in 'assets', or not as a list")
+
         known_vars = set(self.assets) | RUNTIME_VARS
         uses_contained = False
 
@@ -294,22 +321,24 @@ class Scenario(_Model):
             if step.if_reached is not None and step.if_reached not in names:
                 errors.append(f"{where}: if_reached {step.if_reached!r} is not a state")
             if step.action is None:
-                if step.target is not None:
-                    errors.append(f"{where}: 'target' needs an 'action'")
+                if step.target is not None or step.or_action is not None:
+                    errors.append(f"{where}: 'target' and 'or_action' need an 'action'")
                 continue
-            try:
-                actions = parse_action_key(step.action)
-            except ValueError as exc:
-                errors.append(f"{where}: {exc}")
-                continue
-            if step.target is None:
-                for action in actions:
-                    errors += _missing_default_target(where, action, set(self.assets))
+            for way in step.ways:
+                try:
+                    actions = parse_action_key(way)
+                except ValueError as exc:
+                    errors.append(f"{where}: {exc}")
+                    continue
+                if step.target is None:
+                    for action in actions:
+                        errors += _missing_default_target(where, action, set(self.assets))
 
         for sname, state in self.states.items():
             where = f"state {sname!r}"
             if state.next is not None and state.next not in names:
                 errors.append(f"{where}: next {state.next!r} is not a state or terminal state")
+            errors += _unknown_vars(where, {"description": state.description}, known_vars)
             if state.alert:
                 errors += _unknown_vars(f"{where} alert", state.alert.entities, known_vars)
             for emit in state.emits:
@@ -346,7 +375,9 @@ class Scenario(_Model):
         for where, key, rule in rules_at:
             texts = {
                 "target": rule.target or "",
+                "feedback": rule.feedback or "",
                 "message": rule.message.text if rule.message else "",
+                "sender": rule.message.sender if rule.message else "",
             }
             errors += _unknown_vars(where, texts, known_vars)
             if rule.target is None and "+" not in key:
@@ -369,6 +400,14 @@ class Scenario(_Model):
         if errors:
             raise ValueError("; ".join(errors))
         return self
+
+    def casts(self) -> list[Assets]:
+        """Every set of assets an incident can be about: the scenario's own, then the variants."""
+        return [self.assets, *({**self.assets, **variant} for variant in self.variants)]
+
+    def with_assets(self, assets: Assets) -> Scenario:
+        """The same scenario about other machines, accounts and addresses."""
+        return self.model_copy(update={"assets": {**self.assets, **assets}})
 
     def attacker_ips(self) -> list[str]:
         ips = self.assets.get("attacker_ips", [])

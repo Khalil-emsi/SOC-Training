@@ -77,7 +77,7 @@ def test_cli_scenarios_and_validate() -> None:
     assert "ssh-bruteforce-01" in result.output
     result = runner.invoke(cli.app, ["validate"])
     assert result.exit_code == 0
-    assert "2 scenario(s) valid" in result.output
+    assert "3 scenario(s) valid" in result.output
 
 
 def test_cli_play_session() -> None:

@@ -36,7 +36,7 @@ hosts:
     ip: 10.10.1.11
     os: ubuntu-22.04
     role: public-website
-    description: "Public website node 1 (behind load balancer)."
+    description: "Public website node 1. SSH exposed for the deploy pipeline."
     criticality: high
     internet_facing: true
 
@@ -53,6 +53,22 @@ hosts:
     os: appliance
     role: email-gateway
     description: "Inbound/outbound email security gateway."
+    criticality: high
+    internet_facing: true
+
+  - name: srv-sftp-01
+    ip: 10.10.1.31
+    os: ubuntu-22.04
+    role: file-exchange
+    description: "File exchange with partners. SSH exposed so that they can send and fetch files."
+    criticality: high
+    internet_facing: true
+
+  - name: srv-help-01
+    ip: 10.10.1.41
+    os: ubuntu-22.04
+    role: helpdesk
+    description: "Helpdesk website for customers. SSH exposed for the supplier that maintains it."
     criticality: high
     internet_facing: true
 
@@ -75,7 +91,7 @@ hosts:
     ip: 10.10.2.31
     os: ubuntu-22.04
     role: production-db
-    description: "Production PostgreSQL: customer accounts and billing."
+    description: "Production PostgreSQL: customer accounts and billing. Copied to the reporting supplier at 03:30."
     criticality: critical
 
   - name: srv-file-01
@@ -90,6 +106,13 @@ hosts:
     os: ubuntu-22.04
     role: backup-server
     description: "Nightly backups, replicated offsite at 02:00."
+    criticality: high
+
+  - name: srv-bill-01
+    ip: 10.10.2.61
+    os: ubuntu-22.04
+    role: billing
+    description: "Makes the customer invoices, and sends them to the printing company at 21:00."
     criticality: high
 
   # ---- Management --------------------------------------------------------------------
@@ -160,6 +183,10 @@ users:
   - { username: svc_backup,     display_name: "Backup service account",     department: it,          role: service, service_account: true, privileged: true }
   - { username: svc_scanner,    display_name: "Vulnerability scanner",      department: it,          role: service, service_account: true, privileged: true }
   - { username: svc_monitoring, display_name: "Monitoring agent",           department: noc,         role: service, service_account: true }
+  - { username: svc_transfer,   display_name: "Partner file transfer account", department: it,       role: service, service_account: true }
+  - { username: svc_billing,    display_name: "Invoicing job account",      department: finance,     role: service, service_account: true }
+  - { username: svc_reports,    display_name: "Reporting copy account",     department: it,          role: service, service_account: true }
+  - { username: ext_helpdesk,   display_name: "Helpdesk supplier account",  department: support,     role: service, service_account: true }
 
 # Legitimate external endpoints. The noise generator talks to these, and false-positive
 # scenarios (e.g. the nightly offsite backup) rely on the analyst recognising them.
@@ -168,3 +195,8 @@ known_external:
   - { name: os-updates,      address: 198.51.100.40, domain: mirror.ubuntu-updates.example, purpose: "OS package mirror" }
   - { name: saas-crm,        address: 203.0.113.80,  domain: crm.saas-vendor.example,     purpose: "Sales CRM (SaaS)" }
   - { name: ci-runner,       address: 203.0.113.10,  domain: runner.ci-cloud.example,     purpose: "CI/CD runner: deploys to the web servers over SSH as 'deploy'" }
+  - { name: partner-hub,     address: 203.0.113.30,  domain: sftp.partner-hub.example,    purpose: "Partners' file server: logs in to srv-sftp-01 over SSH as 'svc_transfer'" }
+  - { name: helpdesk-supplier, address: 203.0.113.50, domain: support.helpdesk-vendor.example, purpose: "Helpdesk supplier: logs in to srv-help-01 over SSH as 'ext_helpdesk'" }
+  - { name: invoice-printer, address: 198.51.100.60, domain: in.invoice-print.example,    purpose: "Printing company: receives the customer invoices every evening" }
+  - { name: reporting,       address: 198.51.100.80, domain: load.data-reports.example,   purpose: "Reporting supplier: receives a copy of the customer database every night" }
+  - { name: office-internet, address: 203.0.113.5,   domain: office.halcyon.example,      purpose: "Halcyon's own office: staff who are at work appear on the internet with this address" }

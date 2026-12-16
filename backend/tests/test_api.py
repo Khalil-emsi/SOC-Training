@@ -9,6 +9,7 @@ players at once in ``test_players.py``.
 from __future__ import annotations
 
 import os
+import random
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -184,6 +185,7 @@ def games(
         make_session_factory(settings.database_url),
         real,
         lambda _: [index for index, sink in sinks.items() if sink.docs],
+        vary=False,
     )
 
 
@@ -715,3 +717,36 @@ def test_tables_of_an_older_version_get_new_columns(tmp_path: Path) -> None:
     with sessions() as session:
         assert session.execute(text("SELECT source FROM alerts")).all() == []
         assert session.execute(text("SELECT name FROM users")).scalar() == "kept"
+
+
+# ====================================================================== variety
+
+
+def test_a_player_gets_other_incidents_each_time(game: Game) -> None:
+    game.worker.games._rng = random.Random(1)  # as outside of tests
+    targets, sources = set(), set()
+    for _ in range(4):
+        incident_id = game.start()
+        detail = game.incident(incident_id)
+        targets.add(detail["alerts"][0]["target"]["value"])
+        sources.add(detail["alerts"][0]["source"]["value"])
+        assert game.act(incident_id, "isolate_host", max(targets)).status_code == 201
+        game.act(incident_id, "close_true_positive")
+    assert targets == {"srv-web-01", "srv-web-02", "srv-sftp-01", "srv-help-01"}
+    assert len(sources) == 4 and ATTACKER not in sources
+
+
+def test_random_incidents_take_turns(game: Game) -> None:
+    for _ in range(9):
+        incident_id = str(game.http.post("/game/incidents").json()["incident_id"])
+        game.act(incident_id, "close_true_positive")
+    played = {game.sim.engine.get(i).scenario_id for i in game.sim.store.ids()}
+    assert len(played) == 3
+
+
+def test_typed_domains_are_checked(game: Game) -> None:
+    incident_id = game.start("phishing-mailbox-01")
+    wrong = game.act(incident_id, "block_domain", "https://halcyon-password.example/signin")
+    assert wrong.status_code == 422 and "not a domain" in wrong.json()["detail"]
+    right = game.act(incident_id, "block_domain", " Halcyon-Password.example ")
+    assert right.json()["target"] == "halcyon-password.example"

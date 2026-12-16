@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.engine.actions import ActionName
-from app.engine.schema import Classification, Effect, HiddenValue, Outcome, Severity
+from app.engine.schema import Assets, Classification, Effect, HiddenValue, Outcome, Severity
 
 
 class IncidentStatus(StrEnum):
@@ -176,6 +176,10 @@ class Closing(BaseModel):
 class Incident(BaseModel):
     id: str
     scenario_id: str
+    variant: int = 0
+    """Which of the scenario's casts it uses."""
+    assets: Assets = {}
+    """The machines, accounts and addresses it is about. Empty = the scenario's own."""
     started_at: datetime
 
     # ---- hidden ground truth ---------------------------------------------------------

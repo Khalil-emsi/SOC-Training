@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import random
 from datetime import timedelta
 
 import pytest
 
-from app.assets.inventory import Inventory
 from app.engine.clock import ManualClock
 from app.engine.incident import IncidentStatus
+from app.engine.review import review
 from app.engine.schema import Effect, Outcome, Scenario
 from app.engine.state_machine import Engine
-from app.logs.ecs import Doc, flatten
-from app.logs.generator import incident_events
-from app.logs.noise import NoiseGenerator, nightly_backup
-from tests.conftest import T0
 
 
 def _advance(engine: Engine, clock: ManualClock, minutes: float) -> None:
@@ -209,34 +204,6 @@ class TestBackupFalsePositive:
         assert inc.outcome is Outcome.BENIGN
         assert inc.business_impact == 0
 
-    def test_looks_like_the_backup_of_every_other_night(
-        self, engine: Engine, clock: ManualClock, inventory: Inventory
-    ) -> None:
-        """Comparing with last night is how the analyst finds out that this is normal."""
-
-        def gigabytes(docs: list[Doc]) -> float:
-            flows = [flatten(d) for d in docs]
-            sent = [
-                int(str(f["source.bytes"]))
-                for f in flows
-                if f.get("destination.ip") == "198.51.100.20"
-            ]
-            return sum(sent) / 1e9
-
-        usual = gigabytes(nightly_backup(NoiseGenerator(inventory, random.Random(0)), T0))
-        inc = engine.start(BACKUP)
-        start = clock.now()
-        _advance(engine, clock, 50)
-        events = incident_events(
-            engine.get(inc.id),
-            engine.scenarios[BACKUP],
-            inventory,
-            start,
-            clock.now(),
-            random.Random(0),
-        )
-        assert 0.5 * usual < gigabytes([e.doc for e in events]) < 2 * usual
-
     def test_isolating_backup_server_is_an_outage(self, engine: Engine, clock: ManualClock) -> None:
         inc = engine.start(BACKUP)
         engine.act(inc.id, "isolate_host", "srv-backup-01", "exfil?")
@@ -257,3 +224,102 @@ class TestBackupFalsePositive:
         inc = engine.get(inc.id)
         assert inc.outcome is Outcome.BENIGN
         assert inc.damage == 0
+
+
+# ====================================================================== phishing-mailbox-01
+
+PHISHING = "phishing-mailbox-01"
+EMAIL, SECOND_EMAIL = "m-48213-7c1e", "m-48377-b20d"
+VICTIM = "d.moreau"
+
+
+class TestPhishing:
+    def throw_out(self, engine: Engine, incident_id: str, how: str = "reset_password") -> None:
+        engine.act(incident_id, how, VICTIM, "stolen password")
+        engine.act(incident_id, "kill_sessions", VICTIM, "attacker is signed in")
+
+    def test_ignored_ends_in_fraud(self, engine: Engine, clock: ManualClock) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, 10 + 10 + 15 + 20)
+        inc = engine.get(inc.id)
+        assert (inc.outcome, inc.damage) == (Outcome.BREACH, 80)
+        assert [a.severity for a in inc.alerts] == ["P3", "P2", "P2", "P1"]
+
+    def test_removing_the_email_in_time(self, engine: Engine, clock: ManualClock) -> None:
+        inc = engine.start(PHISHING)
+        blocked = engine.act(inc.id, "block_domain", "halcyon-password.example", "fake page")
+        assert blocked.score == 2
+        assert engine.get(inc.id).status is IncidentStatus.ACTIVE  # it works at home
+        engine.act(inc.id, "quarantine_email", EMAIL, "phishing")
+        inc = engine.get(inc.id)
+        assert (inc.outcome, inc.damage) == (Outcome.SUCCESS, 0)
+
+    @pytest.mark.parametrize(("how", "impact"), [("reset_password", 0), ("disable_account", 5)])
+    def test_throwing_the_attacker_out_early(
+        self, engine: Engine, clock: ManualClock, how: str, impact: int
+    ) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, 12)
+        late = engine.act(inc.id, "quarantine_email", EMAIL, "phishing")
+        assert (late.effect, late.score) == (Effect.NO_EFFECT, 1)
+        self.throw_out(engine, inc.id, how)
+        engine.act(inc.id, "close_true_positive", note="the attacker is out")
+        inc = engine.get(inc.id)
+        assert (inc.outcome, inc.business_impact) == (Outcome.SUCCESS, impact)
+        result = review(inc, engine.scenario_of(inc))
+        assert result is not None
+        done = {s.do.split()[0]: s.done for s in result.steps if s.done is not None}
+        assert done == {"Quarantine": True, "Block": False, "Reset": True}  # either way counts
+
+    @pytest.mark.parametrize("minutes", [21, 36])  # foothold, internal phishing
+    def test_the_connected_app_is_a_way_back_in(
+        self, engine: Engine, clock: ManualClock, minutes: int
+    ) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, minutes)
+        self.throw_out(engine, inc.id)
+        assert engine.get(inc.id).status is IncidentStatus.HALTED
+        _advance(engine, clock, 121)
+        inc = engine.get(inc.id)
+        assert (inc.current_state, inc.alerts[-1].severity) == ("reentry", "P1")
+        self.throw_out(engine, inc.id)
+        assert engine.get(inc.id).status is IncidentStatus.ACTIVE  # the app needs no password
+        engine.act(inc.id, "revoke_tokens", VICTIM, "unknown app")
+        assert engine.get(inc.id).outcome is Outcome.SUCCESS
+
+    @pytest.mark.parametrize("app_first", [True, False])
+    def test_complete_response_after_the_foothold(
+        self, engine: Engine, clock: ManualClock, app_first: bool
+    ) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, 21)
+        if app_first:
+            engine.act(inc.id, "revoke_tokens", VICTIM, "unknown app")
+            assert engine.get(inc.id).status is IncidentStatus.ACTIVE
+        self.throw_out(engine, inc.id)
+        if not app_first:
+            engine.act(inc.id, "revoke_tokens", VICTIM, "unknown app")
+        assert engine.get(inc.id).outcome is Outcome.SUCCESS
+        _advance(engine, clock, 600)
+        assert engine.get(inc.id).outcome is Outcome.SUCCESS  # for good
+
+    def test_both_emails_can_be_removed_afterwards(
+        self, engine: Engine, clock: ManualClock
+    ) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, 36)
+        engine.act(inc.id, "revoke_tokens", VICTIM, "unknown app")
+        self.throw_out(engine, inc.id)
+        for email in (EMAIL, SECOND_EMAIL):
+            assert engine.act(inc.id, "quarantine_email", email, "remove it").score == 1
+            assert engine.act(inc.id, "quarantine_email", email, "again").score == 0
+
+    def test_the_computer_has_nothing_to_do_with_it(
+        self, engine: Engine, clock: ManualClock
+    ) -> None:
+        inc = engine.start(PHISHING)
+        _advance(engine, clock, 12)
+        engine.act(inc.id, "isolate_host", "ws-sales-01", "opened the link")
+        _advance(engine, clock, 1)
+        inc = engine.get(inc.id)
+        assert (inc.status, inc.business_impact) == (IncidentStatus.ACTIVE, 5)

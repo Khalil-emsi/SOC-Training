@@ -20,9 +20,12 @@ Rule matching for an action, in order:
 
 from __future__ import annotations
 
+import random
+from collections import Counter
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
+from app.assets.addresses import random_public_ips
 from app.assets.inventory import Criticality, Inventory
 from app.engine.actions import (
     ACTIONS,
@@ -50,6 +53,7 @@ from app.engine.incident import (
 )
 from app.engine.schema import (
     ActionRule,
+    Assets,
     Category,
     Effect,
     Message,
@@ -89,20 +93,27 @@ class Engine:
         inventory: Inventory,
         store: IncidentStore,
         clock: Clock,
+        rng: random.Random | None = None,
     ) -> None:
+        """``rng`` varies what incidents are about. Without it, they are as the file says."""
         self.scenarios = scenarios
         self.inventory = inventory
         self.store = store
         self.clock = clock
+        self.rng = rng
 
     # ================================================================== public API
 
     def start(self, scenario_id: str) -> Incident:
         scenario = self._scenario(scenario_id)
+        variant, assets = self._cast(scenario)
+        scenario = scenario.with_assets(assets)
         now = self.clock.now()
         incident = Incident(
             id=self.store.next_id(),
             scenario_id=scenario.id,
+            variant=variant,
+            assets=assets,
             started_at=now,
             current_state=scenario.initial_state,
             state_entered_at=now,
@@ -114,10 +125,14 @@ class Engine:
     def get(self, incident_id: str) -> Incident:
         return self.store.get(incident_id)
 
+    def scenario_of(self, incident: Incident) -> Scenario:
+        """Its scenario, about the machines, accounts and addresses of this incident."""
+        return self._scenario(incident.scenario_id).with_assets(incident.assets)
+
     def open(self, incident_id: str) -> Incident:
         """The analyst opens the incident (stops the MTTD clock), or reopens a closed one."""
         incident = self._load_and_catch_up(incident_id)
-        run = _Run(self, incident, self._scenario(incident.scenario_id))
+        run = _Run(self, incident, self.scenario_of(incident))
         if incident.analyst_status is AnalystStatus.CLOSED:
             run.reopen(self.clock.now())
         else:
@@ -134,7 +149,7 @@ class Engine:
         except ValueError:
             raise EngineError(f"unknown action {action!r}") from None
         incident = self._load_and_catch_up(incident_id)
-        run = _Run(self, incident, self._scenario(incident.scenario_id))
+        run = _Run(self, incident, self.scenario_of(incident))
         record = run.request_action(name, _normalize(target), note.strip(), self.clock.now())
         run.process_due(self.clock.now())
         self.store.save(incident)
@@ -143,7 +158,7 @@ class Engine:
     def hint(self, incident_id: str) -> str:
         """Show the analyst the next hint. Doesn't change the score, but is on record."""
         incident = self._load_and_catch_up(incident_id)
-        scenario = self._scenario(incident.scenario_id)
+        scenario = self.scenario_of(incident)
         used = len(incident.hints)
         if used >= len(scenario.hints):
             raise EngineError("there are no more hints for this incident")
@@ -161,7 +176,7 @@ class Engine:
         now = self.clock.now()
         for incident_id in self.store.ids():
             incident = self.store.get(incident_id)
-            run = _Run(self, incident, self._scenario(incident.scenario_id))
+            run = _Run(self, incident, self.scenario_of(incident))
             if run.process_due(now):
                 self.store.save(incident)
                 changed.append(incident)
@@ -175,12 +190,26 @@ class Engine:
         except KeyError:
             raise EngineError(f"unknown scenario {scenario_id!r}") from None
 
+    def _cast(self, scenario: Scenario) -> tuple[int, Assets]:
+        """What the next incident is about: whatever came up least so far, with new addresses."""
+        casts = scenario.casts()
+        if self.rng is None:
+            return 0, casts[0]
+        earlier = (self.store.get(i) for i in self.store.ids())
+        used = Counter(i.variant for i in earlier if i.scenario_id == scenario.id)
+        fewest = min(used[n] for n in range(len(casts)))
+        variant = self.rng.choice([n for n in range(len(casts)) if used[n] == fewest])
+        assets = dict(casts[variant])
+        if addresses := scenario.attacker_ips():
+            assets["attacker_ips"] = list(random_public_ips(self.rng, len(addresses)))
+        return variant, assets
+
     def _load_and_catch_up(self, incident_id: str) -> Incident:
         try:
             incident = self.store.get(incident_id)
         except KeyError as exc:
             raise UnknownIncidentError(exc.args[0]) from None
-        _Run(self, incident, self._scenario(incident.scenario_id)).process_due(self.clock.now())
+        _Run(self, incident, self.scenario_of(incident)).process_due(self.clock.now())
         return incident
 
 
@@ -251,7 +280,7 @@ class _Run:
                 at,
                 Actor.ATTACKER,
                 TimelineKind.STATE_ENTERED,
-                state.description,
+                self.resolve(state.description),
                 hidden=True,
                 state=name,
             )
@@ -582,7 +611,7 @@ class _Run:
         inc = self.inc
         record.effect = rule.effect
         record.score = rule.score
-        record.feedback = rule.feedback
+        record.feedback = self.resolve(rule.feedback) if rule.feedback else None
         inc.score += rule.score
         self.add_business_impact(record, rule.business_impact, at, rule.message)
         inc.hidden.update(rule.sets)
@@ -620,7 +649,8 @@ class _Run:
             at,
             Actor.SYSTEM,
             TimelineKind.EFFECT,
-            f"{record.action} -> {rule.effect}" + (f": {rule.feedback}" if rule.feedback else ""),
+            f"{record.action} -> {rule.effect}"
+            + (f": {record.feedback}" if record.feedback else ""),
             hidden=True,
             effect=rule.effect.value,
             score=rule.score,
@@ -730,7 +760,7 @@ class _Run:
             TimelineKind.MESSAGE,
             self.resolve(message.text),
             hidden=False,
-            sender=message.sender,
+            sender=self.resolve(message.sender),
         )
 
 

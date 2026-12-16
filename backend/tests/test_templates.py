@@ -24,6 +24,23 @@ SAMPLE_VARS: dict[str, dict[str, str]] = {
     "file_created": {"host": "srv-web-02", "path": "/home/deploy/.ssh/authorized_keys"},
     "network_flow": {"src_host": "srv-app-01", "dst_ip": "45.155.205.99", "bytes": "5000"},
     "dns_query": {"host": "ws-ceo-01", "query": "github.com", "answer": "140.82.121.3"},
+    "email_delivered": {
+        "sender": "it@fake.example",
+        "recipients": "d.moreau, c.rossi",
+        "subject": "Hello",
+        "message_id": "m-1",
+        "url": "https://fake.example/signin?x=1",
+    },
+    "email_reported": {"user": "p.duarte", "message_id": "m-1", "subject": "Hello"},
+    "cloud_signin": {"user": "d.moreau", "src_ip": "45.155.205.99", "country": "Brazil"},
+    "mailbox_read": {"user": "d.moreau", "src_ip": "45.155.205.99"},
+    "mailbox_rule_created": {
+        "user": "d.moreau",
+        "src_ip": "45.155.205.99",
+        "name": "x",
+        "rule": "delete all",
+    },
+    "app_connected": {"user": "d.moreau", "src_ip": "45.155.205.99", "app": "Backup"},
     "http_access": {"host": "srv-web-01", "src_ip": "93.184.216.34", "url": "/a?q=1"},
     "win_logon_success": {"host": "ws-hr-01", "user": "p.duarte", "src_ip": "10.10.10.121"},
     "win_logon_failed": {"host": "ws-hr-01", "user": "p.duarte"},
@@ -55,10 +72,11 @@ def test_template_fields_are_mapped(inventory: Inventory, name: str) -> None:
 def test_template_required_fields(inventory: Inventory, name: str) -> None:
     flat = flatten(_render(inventory, name))
     for field in ("@timestamp", "message", "event.kind", "event.category", "event.action",
-                  "event.dataset", "host.name"):  # fmt: skip
+                  "event.dataset"):  # fmt: skip
         assert flat.get(field), f"{name} is missing {field}"
+    assert ("host.name" in flat) != (flat["event.module"] == "cloud_accounts")
     assert flat["@timestamp"] == "2026-01-14T09:30:15.000Z"
-    assert flat["related.hosts"] == [flat["host.name"]]
+    assert flat.get("related.hosts") == ([flat["host.name"]] if "host.name" in flat else None)
 
 
 def test_ssh_failed_marks_invalid_users(inventory: Inventory) -> None:
@@ -158,3 +176,23 @@ def test_index_body_is_strict_and_nested() -> None:
     assert props["host"]["properties"]["ip"] == {"type": "ip"}
     assert props["process"]["properties"]["parent"]["properties"]["name"]["type"] == "keyword"
     assert body["settings"]["number_of_replicas"] == 0
+
+
+def test_email_names_everybody_involved(inventory: Inventory) -> None:
+    outside = flatten(_render(inventory, "email_delivered"))
+    assert outside["email.direction"] == "inbound"
+    assert outside["email.to.address"] == ["d.moreau@halcyon.example", "c.rossi@halcyon.example"]
+    assert outside["related.user"] == ["d.moreau", "c.rossi"]
+    assert outside["url.domain"] == "fake.example"
+
+    inside = flatten(_render(inventory, "email_delivered", from_user="l.kim"))
+    assert inside["email.direction"] == "internal"
+    assert inside["email.from.address"] == "l.kim@halcyon.example"
+    assert inside["related.user"] == ["l.kim", "d.moreau", "c.rossi"]
+
+
+def test_signing_in_says_from_where(inventory: Inventory) -> None:
+    flat = flatten(_render(inventory, "cloud_signin"))
+    assert flat["message"] == "d.moreau signed in to Webmail from 45.155.205.99 (Brazil)"
+    failed = flatten(_render(inventory, "cloud_signin", outcome="failure"))
+    assert failed["event.outcome"] == "failure" and "failed to sign in" in failed["message"]

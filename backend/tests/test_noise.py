@@ -5,6 +5,7 @@ import statistics
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from app.assets.addresses import random_public_ip, random_public_ips
 from app.assets.inventory import Inventory
 from app.logs.ecs import flatten
 from app.logs.mapping import mapped_fields
@@ -13,7 +14,6 @@ from app.logs.noise import (
     office_curve,
     poisson,
     public_curve,
-    random_public_ip,
 )
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -49,7 +49,7 @@ def test_noise_fields_are_mapped(inventory: Inventory) -> None:
 
 def test_noise_uses_inventory_and_starts_in_window(inventory: Inventory) -> None:
     docs = _hour(inventory, WEDNESDAY_10H)
-    hosts = {d["host.name"] for d in docs}
+    hosts = {d["host.name"] for d in docs if "host.name" in d}  # the cloud has no hosts
     assert hosts <= set(inventory.hosts_by_name)
     start = WEDNESDAY_10H.astimezone(UTC).isoformat()[:19]
     assert min(str(d["@timestamp"]) for d in docs) >= start
@@ -61,7 +61,9 @@ def test_noise_contains_lookalikes(inventory: Inventory) -> None:
     docs = [flatten(d) for d in gen.generate(WEDNESDAY_10H, WEDNESDAY_10H + timedelta(hours=8))]
     logins = [d for d in docs if d.get("event.action") == "ssh_login"]
     scans = [d for d in logins if d["event.outcome"] == "failure"]
-    assert scans and all(d["host.name"] == "srv-web-02" for d in scans)
+    assert {d["host.name"] for d in scans} == {
+        "srv-web-01", "srv-web-02", "srv-sftp-01", "srv-help-01",
+    }  # fmt: skip
     deploys = [d for d in logins if d["event.outcome"] == "success" and d["user.name"] == "deploy"]
     assert deploys and all(d["source.ip"] == "203.0.113.10" for d in deploys)
     assert any(d.get("winlog.event_id") == "4625" for d in docs)
@@ -107,3 +109,13 @@ def test_random_public_ip_avoids_private_ranges() -> None:
     for _ in range(500):
         first = int(random_public_ip(rng).split(".")[0])
         assert first not in (10, 127, 172, 192, 0) and first < 224
+    assert len(set(random_public_ips(rng, 5))) == 5
+
+
+def test_staff_use_email_from_france(inventory: Inventory) -> None:
+    """What an attacker's sign-in is compared with."""
+    docs = _hour(inventory, WEDNESDAY_10H)
+    signins = [d for d in docs if d.get("event.action") == "cloud_signin"]
+    assert signins and {d["source.geo.country_name"] for d in signins} == {"France"}
+    assert len({d["source.ip"] for d in signins}) > 1  # the office, and homes
+    assert {d["email.direction"] for d in docs if "email.direction" in d} == {"inbound", "internal"}

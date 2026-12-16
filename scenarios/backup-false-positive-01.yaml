@@ -1,12 +1,13 @@
-# Nightly offsite backup: a large outbound transfer at 02:00 that looks like exfiltration.
+# A scheduled job sends a lot of data out of the company, which looks like exfiltration.
+# It is the nightly backup, or one of the other daily jobs in the variants.
 #
-# Correct handling: check the source (srv-backup-01, the backup server), the account
-# (svc_backup), the destination (the known offsite backup provider) and the schedule, then
-# close it as not an attack: benign true positive (the transfer is real, and legitimate) or
-# false positive. Any containment action breaks tonight's backup.
+# Correct handling: check the source (a server whose job this is), the account (made for the
+# job), the destination (listed under Assets) and the schedule (logs/noise.py runs the same jobs
+# every day), then close it as not an attack: benign true positive (the transfer is real, and
+# legitimate) or false positive. Any containment action breaks the job.
 
 id: backup-false-positive-01
-name: "Nightly backup job looks like exfiltration"
+name: "Scheduled transfer looks like data theft"
 category: false_positive
 mitre: [T1048]                    # what the activity resembles, not what it is
 severity: P3
@@ -18,19 +19,60 @@ assets:
   service_user: svc_backup
   destination_ip: 198.51.100.20
   destination_domain: vault.offsite-backup.example
+  job_command: "/opt/backup/bin/replicate --target vault.offsite-backup.example"
+  check_command: "/opt/backup/bin/replicate --verify"
+  # How the company and the explanations talk about it.
+  job: "the nightly backup"
+  machine: "the backup server"
+  destination: "the company's offsite backup provider"
+  team: "IT manager"
+  stopped: "Tonight's backup stopped halfway:"
+  unreachable: "The backups can't reach our provider"
+  failing: "All our backup jobs fail:"
+  loss: "there is no copy of tonight's data outside the company"
+
+variants:
+  - target_host: srv-bill-01
+    service_user: svc_billing
+    destination_ip: 198.51.100.60
+    destination_domain: in.invoice-print.example
+    job_command: "/opt/billing/bin/send-invoices --to in.invoice-print.example"
+    check_command: "/opt/billing/bin/send-invoices --confirm"
+    job: "the daily delivery of customer invoices"
+    machine: "the server that makes the customer invoices"
+    destination: "the company that prints and posts the invoices"
+    team: "Finance"
+    stopped: "Today's customer invoices were only half sent:"
+    unreachable: "We can't send our invoices to the printing company"
+    failing: "No customer invoice leaves the company any more:"
+    loss: "customers get their invoices late"
+  - target_host: srv-db-01
+    service_user: svc_reports
+    destination_ip: 198.51.100.80
+    destination_domain: load.data-reports.example
+    job_command: "/opt/reports/bin/export --to load.data-reports.example"
+    check_command: "/opt/reports/bin/export --check"
+    job: "the daily copy for the sales reports"
+    machine: "the customer database, which is copied for the sales reports every day"
+    destination: "the supplier that makes the company's reports"
+    team: "Sales manager"
+    stopped: "Our sales reports are half empty:"
+    unreachable: "Our data doesn't get to the reporting supplier"
+    failing: "None of our sales reports get new data:"
+    loss: "the sales reports miss a day"
 
 initial_state: transfer
 
 states:
   transfer:
-    description: "Scheduled backup job replicates last night's snapshots to the offsite vault"
+    description: "The usual job runs: {job}"
     emits:
       - template: cron_job_run
-        vars: { host: "{target_host}", user: "{service_user}", command_line: "/opt/backup/bin/replicate --target vault.offsite-backup.example" }
+        vars: { host: "{target_host}", user: "{service_user}", command_line: "{job_command}" }
       - template: dns_query
         vars: { host: "{target_host}", query: "{destination_domain}", answer: "{destination_ip}" }
       - template: network_flow
-        rate: 1/min              # like every other night (logs/noise.py): comparing must show it
+        rate: 1/min              # like on every other day (logs/noise.py): comparing must show it
         vars: { src_host: "{target_host}", dst_ip: "{destination_ip}", dst_port: "443", bytes: "700000000" }
     alert:
       rule: "Large outbound data transfer (> 20 GB) from internal server"
@@ -42,49 +84,49 @@ states:
     actions:
       close_benign_true_positive:
         score: +5
-        feedback: "Correct, and the precise answer: the large transfer is real, and it is the scheduled backup."
+        feedback: "Correct, and the precise answer: the large transfer is real, and it is {job}."
       close_false_positive:
         score: +5
         feedback: "Correct: scheduled job, service account, known destination, normal volume. Strictly a benign true positive, as the transfer the rule describes did happen."
       close_true_positive:
         score: -3
-        feedback: "This was the nightly backup. Check the schedule and destination before classifying."
+        feedback: "This was {job}. Check the schedule and destination before classifying."
       isolate_host:
         target: "{target_host}"
         effect: business_outage
         business_impact: 25
         message:
-          sender: "IT manager"
-          text: "Tonight's backup stopped halfway: {target_host} is off the network. Was that your team?"
+          sender: "{team}"
+          text: "{stopped} {target_host} is off the network. Was that your team?"
         score: -3
-        feedback: "This interrupted the backup: there is no copy of tonight's data outside the company."
+        feedback: "This interrupted {job}: {loss}."
       block_ip:
         target: "{destination_ip}"
         effect: business_outage
         business_impact: 15
         message:
-          sender: "IT manager"
-          text: "The backups can't reach our provider at {destination_ip} any more. Did somebody block it?"
+          sender: "{team}"
+          text: "{unreachable} at {destination_ip} any more. Did somebody block it?"
         score: -2
-        feedback: "This is the company's own backup provider. Backups fail until the block is removed."
+        feedback: "This address belongs to {destination}. The job fails until the block is removed."
       disable_account:
         target: "{service_user}"
         effect: business_outage
         business_impact: 15
         message:
-          sender: "IT manager"
-          text: "All our backup jobs fail: the {service_user} account is locked. Was that your team?"
+          sender: "{team}"
+          text: "{failing} the {service_user} account is locked. Was that your team?"
         score: -2
-        feedback: "Disabling svc_backup stopped every backup job, not just this one."
+        feedback: "The {service_user} account exists for this job. Disabling it stops the job every day, not just this time."
       escalate_l2:
         score: -1
-        feedback: "Not needed here: Assets and the logs were enough to see that it was the backup."
+        feedback: "Not needed here: Assets and the logs were enough to see that it was {job}."
 
   completed:
-    description: "Backup replication finished normally"
+    description: "The job finished normally"
     emits:
       - template: cron_job_run
-        vars: { host: "{target_host}", user: "{service_user}", command_line: "/opt/backup/bin/replicate --verify" }
+        vars: { host: "{target_host}", user: "{service_user}", command_line: "{check_command}" }
 
 terminal_states:
   completed: { outcome: benign }
@@ -99,18 +141,18 @@ hints:
 answer:
   classification: benign_true_positive
   also_accept: [false_positive]
-  why: "The alert was right: a lot of data did leave the company. But it was the nightly backup. {target_host} is the backup server, the {service_user} account started its usual job, and the data went to the company's own backup provider."
+  why: "The alert was right: a lot of data did leave the company. But it was {job}. {target_host} is {machine}. The {service_user} account started its usual job, and the data went to {destination}."
 
 playbook:
   - do: "Look up the machine that sends the data."
-    why: "{target_host} is the backup server. Sending a lot of data is its job."
+    why: "{target_host} is {machine}. That makes a large transfer from it less strange."
   - do: "Look up where the data goes."
-    why: "{destination_ip} is listed under Assets as the company's offsite backup provider. Stolen data would go to an address nobody knows."
+    why: "{destination_ip} is listed under Assets: it is {destination}. Stolen data would go to an address nobody knows."
   - do: "Find out what started the transfer."
-    why: "The logs show the scheduled backup command, run by {service_user}, just before the alert. That is the account made for this."
-  - do: "Compare it with an earlier night."
+    why: "The logs show a scheduled command, run by {service_user}, just before the alert. That is the account made for this."
+  - do: "Compare it with an earlier day."
     why: "The same transfer, about as large, happened before. An attack would look different from the routine."
   - do: "Leave the machine, the account and the address alone."
-    why: "Blocking any of them stops the backup, and the company has no copy of that night's data."
+    why: "Blocking any of them stops the job, and {loss}."
   - do: "Close the incident as a benign true positive."
     why: "It means the alert was right about what happened, but the activity is allowed. A false positive would mean that it never happened."

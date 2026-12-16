@@ -6,9 +6,9 @@ consequence engine moves the attack forward based on what you did, or didn't do.
 incident ends with an after-action report comparing what you thought happened with what
 actually happened.
 
-> Status: **M5 complete, with accounts.** Both scenarios can be played from alert to graded
-> report. Every player has their own game, level and results. Next: putting it online, and more
-> scenarios.
+> Status: **M5 complete, with accounts.** Three scenarios can be played from alert to graded
+> report, each about different machines, accounts and addresses every time. Every player has their
+> own game, level and results. Next: more scenarios, and putting it online.
 
 ## Quick start
 
@@ -215,7 +215,7 @@ uv run --directory backend pre-commit install
 ```
 backend/app/assets/inventory.yaml   # simulated company: hosts, users, criticality
 backend/app/engine/                 # scenario schema, loader, state machine, review, scoring, clock, store
-backend/app/logs/templates/         # one module per log source (linux, windows, network, web)
+backend/app/logs/templates/         # one module per log source (linux, windows, network, web, mail)
 backend/app/logs/noise.py           # benign background activity with a daily curve
 backend/app/logs/generator.py       # incident events + the log pump
 backend/app/logs/mapping.py         # strict OpenSearch mapping (ECS-like fields)

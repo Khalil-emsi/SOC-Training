@@ -3,7 +3,7 @@
 Incident events come from the engine's activity segments (see
 :class:`app.engine.incident.ActivitySegment`): for a time window, each segment that
 overlaps it produces its state's ``emits``. Rate-based emits are spread randomly over the
-overlap (Poisson count); one-shot emits fire once, at the start of an entry segment.
+overlap (Poisson count); one-shot emits fire once, around the start of an entry segment.
 """
 
 from __future__ import annotations
@@ -57,8 +57,10 @@ def incident_events(
                 k: scenario.resolve(v, segment.attacker_ip_index) for k, v in emit.vars.items()
             }
             if emit.rate is None:
-                if segment.entry and start <= segment.start < end:
-                    at = segment.start + ONE_SHOT_JITTER * rng.random()
+                due = segment.start + (emit.after or timedelta(0))
+                lasted = emit.after is None or segment.end is None or due < segment.end
+                if segment.entry and lasted and start <= due < end:
+                    at = due - (emit.before or timedelta(0)) + ONE_SHOT_JITTER * rng.random()
                     events.append(_event(emit.template, at, resolved, inventory, rng, incident))
                 continue
             if overlap_start >= overlap_end:
@@ -130,7 +132,7 @@ class LogPump:
         events = [GeneratedEvent(doc, None) for doc in self.noise.generate(start, end)]
         for incident_id in self.engine.store.ids():
             incident = self.engine.get(incident_id)
-            scenario = self.engine.scenarios[incident.scenario_id]
+            scenario = self.engine.scenario_of(incident)
             events += incident_events(
                 incident, scenario, self.engine.inventory, start, end, self.rng
             )

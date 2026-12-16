@@ -71,6 +71,13 @@ def template(name: str) -> Callable[[Template], Template]:
     return register
 
 
+def ip_of(ctx: EventContext, host_var: str, ip_var: str) -> str:
+    """An endpoint given either as an inventory host name or as a raw IP."""
+    if host_var in ctx.vars:
+        return str(ctx.host(ctx.vars[host_var]).ip)
+    return ctx.var(ip_var)
+
+
 def host_fields(ctx: EventContext, name: str) -> dict[str, Any]:
     host = ctx.host(name)
     os_type = "windows" if host.os.startswith("windows") else "linux"
@@ -105,7 +112,10 @@ def _add_related(flat: dict[str, Any]) -> None:
         for ip in value if isinstance(value, list) else [value]:
             if ip and ip not in ips:
                 ips.append(ip)
-    users = [u for k in ("user.name", "user.target.name") if (u := flat.get(k))]
+    users: list[str] = []
+    for key in ("user.name", "user.target.name"):
+        value = flat.get(key) or []
+        users += value if isinstance(value, list) else [value]
     hosts = [h for k in ("host.name",) if (h := flat.get(k))]
     if ips:
         flat["related.ip"] = ips
@@ -116,14 +126,16 @@ def _add_related(flat: dict[str, Any]) -> None:
 
 
 # Register every template module (import for side effects).
-from app.logs.templates import linux, network, web, windows  # noqa: E402
+from app.logs.templates import linux, mail, network, web, windows  # noqa: E402
 
 __all__ = [
     "TEMPLATES",
     "EventContext",
     "TemplateError",
     "host_fields",
+    "ip_of",
     "linux",
+    "mail",
     "network",
     "render",
     "template",
